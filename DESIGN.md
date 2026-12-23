@@ -69,6 +69,12 @@ claro y oscuro.
   secciones y «Salir» al fondo. La sección activa va resaltada con
   `--secondary-container`.
 - Topbar fija con botón de menú, título de la sección y toggle de tema.
+- En escritorio la sidebar se redimensiona arrastrando su borde
+  derecho (200–420px, defecto 252px): el ancho se aplica en vivo
+  con `--side`, se persiste en `localStorage`
+  (`thowishell-side`) y se restaura sin parpadeo; doble clic en
+  el borde restaura el defecto y con el borde enfocado las
+  flechas ←/→ ajustan. En móvil no hay arrastre.
 - En escritorio el menú colapsa la sidebar; en móvil (≤760px) la
   sidebar es overlay con scrim que cierra al tocar fuera.
 - Contenido a todo el ancho útil (`main` con padding lateral fluido);

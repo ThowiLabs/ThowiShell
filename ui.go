@@ -40,7 +40,13 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .brand strong{font-size:16px;letter-spacing:-.3px}
 .brand small{display:block;color:var(--on-surface-variant);font-size:11px;margin-top:1px}
 .sidebar .brand{flex-direction:column;text-align:center;gap:6px;padding:6px 8px 22px;margin-bottom:6px;border-bottom:1px solid var(--outline-variant)}
-.sidebar .brand-mark{width:120px;height:120px;filter:drop-shadow(0 10px 18px #6750a433)}
+.sidebar .brand-mark{width:min(120px,100%);height:auto;aspect-ratio:1;filter:drop-shadow(0 10px 18px #6750a433)}
+.sidebar .brand strong,.sidebar .brand small{max-width:100%;overflow-wrap:break-word}
+.sidebar-resize{position:absolute;top:0;right:-4px;width:8px;height:100%;cursor:col-resize;touch-action:none;z-index:21;outline:none}
+.sidebar-resize::after{content:"";position:absolute;top:0;right:3px;width:2px;height:100%;background:transparent;transition:background .15s}
+.sidebar-resize:hover::after,.sidebar-resize:focus-visible::after,body.sidebar-resizing .sidebar-resize::after{background:var(--primary)}
+body.sidebar-resizing{cursor:col-resize;user-select:none}
+body.sidebar-resizing .sidebar,body.sidebar-resizing .main{transition:none}
 .sidebar .brand strong{font-size:21px;letter-spacing:-.5px}
 .sidebar .brand small{font-size:12px;margin-top:2px}
 .nav-label{padding:14px 12px 7px;color:var(--on-surface-variant);font-size:10px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase}
@@ -123,7 +129,7 @@ body.login-page{background:radial-gradient(900px 520px at 50% -10%,var(--primary
 .dialog.confirm{width:min(480px,100%)}
 .confirm-text{color:var(--on-surface-variant);font-size:14px;margin:0 0 18px;word-break:break-word}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
-@media(max-width:760px){:root{--side:270px}.sidebar{transform:translateX(-102%);box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:translateX(0)}body.sidebar-hidden .sidebar{transform:translateX(-102%)}.main,body.sidebar-hidden .main{margin-left:0}.topbar{height:64px}main{padding-top:24px}.sidebar-scrim.show{display:block;position:fixed;inset:0;background:#17131f66;backdrop-filter:blur(2px);z-index:19}table{display:block;overflow-x:auto}}
+@media(max-width:760px){:root{--side:270px}.sidebar{width:270px;transform:translateX(-102%);box-shadow:var(--shadow)}.sidebar-resize{display:none}body.sidebar-open .sidebar{transform:translateX(0)}body.sidebar-hidden .sidebar{transform:translateX(-102%)}.main,body.sidebar-hidden .main{margin-left:0}.topbar{height:64px}main{padding-top:24px}.sidebar-scrim.show{display:block;position:fixed;inset:0;background:#17131f66;backdrop-filter:blur(2px);z-index:19}table{display:block;overflow-x:auto}}
 @media(prefers-reduced-motion:reduce){*{transition-duration:.12s!important}}
 `
 
@@ -141,7 +147,7 @@ const (
 )
 
 // themeInit corre antes de pintar: preferencia guardada o del sistema.
-const themeInit = `<script>(function(){try{var t=localStorage.getItem('thowishell-theme');if(t!=='dark'&&t!=='light'){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}})();</script>`
+const themeInit = `<script>(function(){try{var t=localStorage.getItem('thowishell-theme');if(t!=='dark'&&t!=='light'){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t;if(innerWidth>760){var w=parseInt(localStorage.getItem('thowishell-side'),10);if(w>=200&&w<=420)document.documentElement.style.setProperty('--side',w+'px')}}catch(e){document.documentElement.dataset.theme='dark'}})();</script>`
 
 const themeJS = `<script>(function(){
 function termTheme(){if(!window.__thowiTerm)return;var d=document.documentElement.dataset.theme==='dark';
@@ -152,6 +158,18 @@ if(t)t.addEventListener('click',function(){var n=document.documentElement.datase
 var m=document.getElementById('menuToggle'),scrim=document.getElementById('sidebarScrim');
 if(m)m.addEventListener('click',function(){if(innerWidth<=760){document.body.classList.toggle('sidebar-open');if(scrim)scrim.classList.toggle('show',document.body.classList.contains('sidebar-open'));}else{document.body.classList.toggle('sidebar-hidden');}});
 if(scrim)scrim.addEventListener('click',function(){document.body.classList.remove('sidebar-open');scrim.classList.remove('show');});
+var rz=document.getElementById('sidebarResize');
+if(rz){var SIDE_MIN=200,SIDE_MAX=420,SIDE_DEF=252;
+var sideNow=function(){var w=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--side'),10);return isNaN(w)?SIDE_DEF:w;};
+var sideSet=function(w,save){w=Math.max(SIDE_MIN,Math.min(SIDE_MAX,Math.round(w)));document.documentElement.style.setProperty('--side',w+'px');rz.setAttribute('aria-valuenow',w);if(save){try{localStorage.setItem('thowishell-side',w)}catch(e){}}return w;};
+rz.setAttribute('aria-valuenow',sideNow());
+rz.addEventListener('pointerdown',function(e){if(innerWidth<=760||e.button!==0)return;e.preventDefault();rz.setPointerCapture(e.pointerId);document.body.classList.add('sidebar-resizing');
+var move=function(ev){sideSet(ev.clientX,false);};
+var up=function(ev){rz.removeEventListener('pointermove',move);rz.removeEventListener('pointerup',up);rz.removeEventListener('pointercancel',up);document.body.classList.remove('sidebar-resizing');sideSet(ev.clientX,true);if(window.__thowiTerm&&window.__thowiTerm.fit)window.__thowiTerm.fit();};
+rz.addEventListener('pointermove',move);rz.addEventListener('pointerup',up);rz.addEventListener('pointercancel',up);});
+rz.addEventListener('dblclick',function(){if(innerWidth<=760)return;sideSet(SIDE_DEF,false);try{localStorage.removeItem('thowishell-side')}catch(e){}if(window.__thowiTerm&&window.__thowiTerm.fit)window.__thowiTerm.fit();});
+rz.addEventListener('keydown',function(e){if(innerWidth<=760)return;var d=e.key==='ArrowLeft'?-10:e.key==='ArrowRight'?10:0;if(!d)return;e.preventDefault();sideSet(sideNow()+d,true);if(window.__thowiTerm&&window.__thowiTerm.fit)window.__thowiTerm.fit();});}
+
 window.__thowiPaintTheme();
 })();</script>`
 
@@ -340,7 +358,7 @@ func (a *app) nav(r *http.Request) string {
 		`<div class="nav-label">Panel</div><nav class="nav">` + links.String() + `</nav>` +
 		`<div class="side-bottom"><nav class="nav"><form method="post" action="/logout" style="margin:0">` +
 		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-		`<button type="submit">` + iconLogout + `Salir</button></form></nav></div></aside>` +
+		`<button type="submit">` + iconLogout + `Salir</button></form></nav></div><div class="sidebar-resize" id="sidebarResize" role="separator" aria-orientation="vertical" aria-label="Redimensionar barra lateral" aria-valuemin="200" aria-valuemax="420" aria-valuenow="252" tabindex="0" title="Arrastra para redimensionar"></div></aside>` +
 		`<div class="sidebar-scrim" id="sidebarScrim"></div><div class="main">` +
 		`<header class="topbar"><div class="top-left">` +
 		`<button class="icon-btn" id="menuToggle" type="button" aria-label="Menu">` + iconMenu + `</button>` +

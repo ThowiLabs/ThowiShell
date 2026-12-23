@@ -9,36 +9,89 @@ import (
 	"time"
 )
 
+// Diseño Material 3 (Material Studio): tokens claro/oscuro, sidebar,
+// tarjetas y botones del kit, aplicado a todo el sitio.
 const pageCSS = `
-*{box-sizing:border-box}body{margin:0;background:#0a0a0c;color:#f5f5f7;font-family:-apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
-a{color:#2997ff;text-decoration:none}
-.top{display:flex;align-items:center;gap:8px;padding:12px 20px;border-bottom:1px solid #2e2e33;background:#131316}
-.brand{font-weight:700;font-size:18px;margin-right:auto}
-.nav{display:flex;gap:6px;align-items:center}
-.nav a,.nav button{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;color:#f5f5f7;background:transparent;border:0;font-size:14px;cursor:pointer}
-.nav a:hover,.nav button:hover{background:#1d1d20}
-.nav svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-main{padding:20px;max-width:1100px;margin:0 auto;width:100%}
-.card{background:#131316;border:1px solid #2e2e33;border-radius:16px;padding:20px;margin-bottom:16px}
-label{display:block;font-size:13px;color:#a1a1a6;margin:0 0 6px}
-input,select{width:100%;padding:11px 12px;border-radius:10px;border:1px solid #2e2e33;background:#1d1d20;color:#f5f5f7;font-size:15px;margin-bottom:14px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;white-space:nowrap;line-height:1.2;background:#0071e3;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer}
-.btn svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-h2{display:flex;align-items:center;gap:8px}
-h2 svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.btn.ghost{background:#1d1d20;color:#f5f5f7}
-.btn.danger{background:#3a1414;color:#ff6961}
-.err{background:#3a1414;color:#ff6961;border-radius:10px;padding:11px 14px;margin-bottom:14px}
-.ok{background:#12351c;color:#30d158;border-radius:10px;padding:11px 14px;margin-bottom:14px;word-break:break-all}
+:root{color-scheme:light;
+--primary:#6750a4;--on-primary:#fff;--primary-container:#eaddff;--on-primary-container:#21005d;
+--secondary:#625b71;--secondary-container:#e8def8;--on-secondary-container:#1d192b;
+--tertiary:#7d5260;--tertiary-container:#ffd8e4;--on-tertiary-container:#31101d;
+--surface:#fdf7ff;--surface-container-lowest:#fff;--surface-container-low:#f7f1fa;--surface-container:#f1ecf4;--surface-container-high:#ece6f0;--surface-container-highest:#e6e0e9;
+--on-surface:#1d1b20;--on-surface-variant:#49454f;--outline:#79747e;--outline-variant:#cac4d0;
+--success:#386a20;--success-bg:#d7f5c1;--danger:#ba1a1a;--danger-bg:#ffdad6;
+--shadow:0 1px 2px #211a2b14,0 6px 18px #211a2b0d;--radius:18px;--radius-sm:12px;--side:252px;
+font:14px/1.5 Inter,Roboto,"Segoe UI",system-ui,-apple-system,sans-serif}
+[data-theme="dark"]{color-scheme:dark;
+--primary:#d0bcff;--on-primary:#381e72;--primary-container:#4f378b;--on-primary-container:#eaddff;
+--secondary:#ccc2dc;--secondary-container:#4a4458;--on-secondary-container:#e8def8;
+--tertiary:#efb8c8;--tertiary-container:#633b48;--on-tertiary-container:#ffd8e4;
+--surface:#141218;--surface-container-lowest:#0f0d13;--surface-container-low:#1d1a22;--surface-container:#211f26;--surface-container-high:#2b2930;--surface-container-highest:#36343b;
+--on-surface:#e6e0e9;--on-surface-variant:#cac4d0;--outline:#938f99;--outline-variant:#49454f;
+--success:#a5d68c;--success-bg:#203719;--danger:#ffb4ab;--danger-bg:#601410;
+--shadow:0 1px 2px #0005,0 8px 24px #0003}
+*{box-sizing:border-box}
+body{margin:0;background:var(--surface);color:var(--on-surface);transition:background .2s,color .2s}
+button,input,select,textarea{font:inherit}
+a{color:var(--primary);text-decoration:none}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.sidebar{position:fixed;inset:0 auto 0 0;width:var(--side);padding:22px 14px;background:var(--surface-container-low);border-right:1px solid var(--outline-variant);display:flex;flex-direction:column;z-index:20;transition:transform .25s}
+.brand{display:flex;align-items:center;gap:12px;padding:2px 12px 25px}
+.brand-mark{width:38px;height:38px;border-radius:14px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:19px;font-weight:800}
+.brand strong{font-size:16px;letter-spacing:-.3px}
+.brand small{display:block;color:var(--on-surface-variant);font-size:11px;margin-top:1px}
+.nav-label{padding:14px 12px 7px;color:var(--on-surface-variant);font-size:10px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase}
+.nav{display:grid;gap:4px}
+.nav a,.nav button{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 14px;border-radius:100px;color:var(--on-surface-variant);font-weight:600;background:transparent;border:0;cursor:pointer;width:100%;text-align:left;transition:.18s;white-space:nowrap;font-size:14px}
+.nav a:hover,.nav button:hover{background:var(--surface-container-high)}
+.nav a.active{background:var(--secondary-container);color:var(--on-secondary-container)}
+.side-bottom{margin-top:auto}
+.main{margin-left:var(--side);min-width:0;transition:margin-left .24s ease}
+body.sidebar-hidden .sidebar{transform:translateX(-105%)}
+body.sidebar-hidden .main{margin-left:0}
+.sidebar-scrim{display:none}
+.topbar{height:72px;position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(16px);border-bottom:1px solid var(--outline-variant);display:flex;align-items:center;justify-content:space-between;padding:0 clamp(18px,4vw,48px);gap:18px}
+.top-left,.top-actions{display:flex;align-items:center;gap:12px}
+.eyebrow{font-size:11px;color:var(--on-surface-variant);font-weight:700;letter-spacing:.7px;text-transform:uppercase}
+.top-title{font-size:15px;font-weight:700}
+.icon-btn{width:40px;height:40px;display:grid;place-items:center;border:0;border-radius:50%;background:transparent;color:var(--on-surface-variant);cursor:pointer;transition:.2s}
+.icon-btn:hover{background:var(--surface-container-high)}
+main{max-width:1100px;margin:auto;padding:32px clamp(18px,4vw,48px) 70px;width:100%}
+h1{font-size:clamp(24px,3.5vw,32px);line-height:1.15;letter-spacing:-.8px;margin:0 0 22px;font-weight:750}
+h2{display:flex;align-items:center;gap:8px;font-size:16px;margin:0 0 14px;letter-spacing:-.3px}
+.card{background:var(--surface-container-low);border:1px solid var(--outline-variant);border-radius:var(--radius);padding:20px;margin-bottom:16px;box-shadow:var(--shadow)}
+label{display:block;font-size:12px;color:var(--on-surface-variant);font-weight:650;margin:0 0 6px}
+input,select,textarea{width:100%;height:48px;background:var(--surface-container-high);border:1px solid transparent;border-bottom:1px solid var(--outline);border-radius:8px 8px 4px 4px;padding:0 14px;color:var(--on-surface);outline:none;transition:.18s;margin-bottom:14px}
+textarea{height:auto;min-height:94px;padding-top:12px;resize:vertical}
+input:hover,select:hover{background:var(--surface-container-highest)}
+input:focus,select:focus,textarea:focus{border:2px solid var(--primary);padding-left:13px}
+input[type=file]{height:auto;padding:12px 14px}
+input[type=checkbox],input[type=radio]{width:17px;height:17px;accent-color:var(--primary)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:40px;padding:0 18px;border:1px solid transparent;border-radius:100px;font-weight:700;font-size:13px;background:var(--primary);color:var(--on-primary);box-shadow:var(--shadow);cursor:pointer;white-space:nowrap;transition:.18s}
+.btn:hover{filter:brightness(1.06)}
+.btn:active{transform:scale(.97)}
+.btn svg{width:18px;height:18px}
+.btn.ghost{background:var(--secondary-container);color:var(--on-secondary-container);box-shadow:none}
+.btn.danger{background:var(--danger-bg);color:var(--danger);box-shadow:none}
+.btn:focus-visible,.icon-btn:focus-visible{outline:3px solid color-mix(in srgb,var(--primary) 42%,transparent);outline-offset:2px}
+.err{background:var(--danger-bg);color:var(--danger);border-radius:13px;padding:13px 15px;margin-bottom:14px;font-size:13px}
+.ok{background:var(--success-bg);color:var(--success);border-radius:13px;padding:13px 15px;margin-bottom:14px;word-break:break-all;font-size:13px}
 code,pre{font-family:ui-monospace,Menlo,Consolas,monospace}
-pre{background:#1d1d20;border:1px solid #2e2e33;border-radius:12px;padding:14px;overflow:auto;font-size:13px}
-table{width:100%;border-collapse:collapse}td,th{padding:10px 8px;border-bottom:1px solid #2e2e33;text-align:left;font-size:14px}
-#term{height:calc(100vh - 150px);background:#0a0a0c;border:1px solid #2e2e33;border-radius:16px;padding:10px;overflow:hidden}
+pre{background:var(--surface-container);border:1px solid var(--outline-variant);border-radius:var(--radius-sm);padding:14px;overflow:auto;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--on-surface-variant);font-size:10px;letter-spacing:.65px;text-transform:uppercase;font-weight:800;padding:11px 10px;border-bottom:1px solid var(--outline-variant)}
+td{padding:13px 10px;border-bottom:1px solid var(--outline-variant);vertical-align:middle}
+tbody tr:hover{background:var(--surface-container)}
+.muted{color:var(--on-surface-variant);font-size:13px}
+#term{height:calc(100vh - 170px);background:var(--surface);border:1px solid var(--outline-variant);border-radius:var(--radius);padding:12px;overflow:hidden;box-shadow:var(--shadow)}
 #term .xterm,#term .xterm-viewport,#term .xterm-screen{scrollbar-width:none;-ms-overflow-style:none}
 #term .xterm-viewport::-webkit-scrollbar,#term::-webkit-scrollbar{display:none;width:0;height:0}
-.login{max-width:420px;margin:10vh auto;padding:0 20px}
-h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 12px}
-.muted{color:#a1a1a6;font-size:13px}
+.tk-keys{background:var(--surface-container)!important;border-color:var(--outline-variant)!important}
+.tk-key{background:var(--surface-container-high)!important;color:var(--on-surface)!important;border-color:var(--outline-variant)!important}
+.tk-key.on{background:var(--primary)!important;color:var(--on-primary)!important}
+.login{max-width:440px;margin:8vh auto;padding:0 18px;width:100%}
+.login .brand{padding:0 0 20px}
+@media(max-width:760px){:root{--side:270px}.sidebar{transform:translateX(-102%);box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:translateX(0)}body.sidebar-hidden .sidebar{transform:translateX(-102%)}.main,body.sidebar-hidden .main{margin-left:0}.topbar{height:64px}main{padding-top:24px}.sidebar-scrim.show{display:block;position:fixed;inset:0;background:#17131f66;backdrop-filter:blur(2px);z-index:19}table{display:block;overflow-x:auto}}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.12s!important}}
 `
 
 const (
@@ -47,33 +100,83 @@ const (
 	iconPlug   = `<svg viewBox="0 0 24 24"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v5"/></svg>`
 	iconLogout = `<svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>`
 	iconPlus   = `<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>`
+	iconMenu   = `<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>`
+	iconMoon   = `<svg viewBox="0 0 24 24"><path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.5 8.5 0 1 0 20.5 15.5Z"/></svg>`
+	iconSun    = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`
 	iconTrash  = `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/></svg>`
 )
+
+// themeInit corre antes de pintar: preferencia guardada o del sistema.
+const themeInit = `<script>(function(){try{var t=localStorage.getItem('thowishell-theme');if(t!=='dark'&&t!=='light'){t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}})();</script>`
+
+const themeJS = `<script>(function(){
+function termTheme(){if(!window.__thowiTerm)return;var d=document.documentElement.dataset.theme==='dark';
+window.__thowiTerm.term.options.theme=d?{background:'#141218',foreground:'#e6e0e9',cursor:'#d0bcff',cursorAccent:'#141218',selectionBackground:'rgba(208,188,255,.35)',black:'#211f26',red:'#ffb4ab',green:'#a5d68c',yellow:'#f2ca63',blue:'#d0bcff',magenta:'#efb8c8',cyan:'#a8c7fa',white:'#e6e0e9',brightBlack:'#938f99',brightWhite:'#ffffff'}:{background:'#fdf7ff',foreground:'#1d1b20',cursor:'#6750a4',cursorAccent:'#fdf7ff',selectionBackground:'rgba(103,80,164,.30)',black:'#1d1b20',red:'#ba1a1a',green:'#386a20',yellow:'#785900',blue:'#6750a4',magenta:'#7d5260',cyan:'#00639b',white:'#f7f1fa',brightBlack:'#79747e',brightWhite:'#ffffff'};}
+window.__thowiPaintTheme=function(){var b=document.getElementById('themeToggle');if(b)b.innerHTML=document.documentElement.dataset.theme==='dark'?` + "`" + iconSun + "`" + `:` + "`" + iconMoon + "`" + `;termTheme();};
+var t=document.getElementById('themeToggle');
+if(t)t.addEventListener('click',function(){var n=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem('thowishell-theme',n)}catch(e){}window.__thowiPaintTheme();});
+var m=document.getElementById('menuToggle'),scrim=document.getElementById('sidebarScrim');
+if(m)m.addEventListener('click',function(){if(innerWidth<=760){document.body.classList.toggle('sidebar-open');if(scrim)scrim.classList.toggle('show',document.body.classList.contains('sidebar-open'));}else{document.body.classList.toggle('sidebar-hidden');}});
+if(scrim)scrim.addEventListener('click',function(){document.body.classList.remove('sidebar-open');scrim.classList.remove('show');});
+window.__thowiPaintTheme();
+})();</script>`
 
 func pageHead(title string) string {
 	return `<!doctype html><html lang="es"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
+		`<meta name="theme-color" content="#6750a4">` + themeInit +
 		`<title>` + html.EscapeString(title) + ` · ThowiShell</title>` +
 		`<link rel="stylesheet" href="/assets/thowikit.css"><style>` + pageCSS + `</style></head><body>`
 }
 
+func brandHTML() string {
+	return `<div class="brand"><div class="brand-mark">T</div><div><strong>ThowiShell</strong><small>Terminal y MCP</small></div></div>`
+}
+
 func (a *app) nav(r *http.Request) string {
-	return `<header class="top"><div class="brand">ThowiShell</div><nav class="nav">` +
-		`<a href="/">` + iconTerm + `Terminal</a>` +
-		`<a href="/tokens">` + iconKey + `Tokens</a>` +
-		`<a href="/tunnels">` + iconGlobe + `Tuneles</a>` +
-		`<a href="/secrets">` + iconLock + `Secretos</a>` +
-		`<a href="/downloads">` + iconDownload + `Descargas</a>` +
-		`<a href="/connect">` + iconPlug + `Conectar</a>` +
-		`<form method="post" action="/logout" style="margin:0"><input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-		`<button type="submit" title="Salir">` + iconLogout + `</button></form></nav></header>`
+	type item struct{ href, icon, label string }
+	items := []item{
+		{"/", iconTerm, "Terminal"},
+		{"/tokens", iconKey, "Tokens"},
+		{"/tunnels", iconGlobe, "Tuneles"},
+		{"/secrets", iconLock, "Secretos"},
+		{"/downloads", iconDownload, "Descargas"},
+		{"/connect", iconPlug, "Conectar"},
+	}
+	title := "Terminal"
+	var links strings.Builder
+	for _, it := range items {
+		active := ""
+		if r.URL.Path == it.href {
+			active = ` class="active"`
+			title = it.label
+		}
+		links.WriteString(`<a href="` + it.href + `"` + active + `>` + it.icon + it.label + `</a>`)
+	}
+	return `<aside class="sidebar" id="sidebar">` + brandHTML() +
+		`<div class="nav-label">Panel</div><nav class="nav">` + links.String() + `</nav>` +
+		`<div class="side-bottom"><nav class="nav"><form method="post" action="/logout" style="margin:0">` +
+		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
+		`<button type="submit">` + iconLogout + `Salir</button></form></nav></div></aside>` +
+		`<div class="sidebar-scrim" id="sidebarScrim"></div><div class="main">` +
+		`<header class="topbar"><div class="top-left">` +
+		`<button class="icon-btn" id="menuToggle" type="button" aria-label="Menu">` + iconMenu + `</button>` +
+		`<div><div class="eyebrow">ThowiShell</div><div class="top-title">` + title + `</div></div></div>` +
+		`<div class="top-actions"><button class="icon-btn" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button></div></header>` +
+		themeJS
+}
+
+// publicHead: marca + toggle de tema para paginas sin sesion.
+func publicHead() string {
+	return `<div style="display:flex;align-items:flex-start;justify-content:space-between">` + brandHTML() +
+		`<button class="icon-btn" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button></div>` + themeJS
 }
 
 func renderLogin(w http.ResponseWriter, next, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
 	b.WriteString(pageHead("Entrar"))
-	b.WriteString(`<div class="login"><h1>ThowiShell</h1><div class="card">`)
+	b.WriteString(`<div class="login">` + publicHead() + `<div class="card">`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
@@ -92,7 +195,7 @@ func (a *app) terminalPage(w http.ResponseWriter, r *http.Request) {
 		`<main style="max-width:none"><div id="term"></div></main>` +
 		`<link rel="stylesheet" href="/assets/xterm.css">` +
 		`<script src="/assets/xterm.js"></script><script src="/assets/addon-fit.js"></script><script src="/assets/terminal.js"></script>` +
-		`<script>ThowiTerminal.mount(document.getElementById('term'),{base:'/terminal',csrf:'` + a.csrfToken(r) + `'});</script>` +
+		`<script>window.__thowiTerm=ThowiTerminal.mount(document.getElementById('term'),{base:'/terminal',csrf:'` + a.csrfToken(r) + `'});if(window.__thowiPaintTheme)window.__thowiPaintTheme();</script>` +
 		`</body></html>`))
 }
 
@@ -156,7 +259,7 @@ func (a *app) connectPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	body := pageHead("Conectar") + a.nav(r) + `<main><h1>Conectar un agente</h1>` +
 		`<div class="card"><h2>Endpoint MCP</h2><pre>` + html.EscapeString(mcpURL) + `</pre>` +
-		`<p class="muted">OAuth 2.1 con registro dinamico y PKCE, o token Bearer de la pestana Tokens.</p></div>` +
+		`<p class="muted">OAuth 2.1 con registro dinamico y PKCE, o token Bearer desde la pestana Tokens.</p></div>` +
 		`<div class="card"><h2>Claude / Muse</h2><pre>` + html.EscapeString(fmt.Sprintf(
 		"claude mcp add --transport http thowishell %s", mcpURL)) + `</pre></div>` +
 		`<div class="card"><h2>Codex</h2><pre>` + html.EscapeString(fmt.Sprintf(

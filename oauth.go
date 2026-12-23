@@ -220,7 +220,7 @@ func (a *app) oauthAuthorizePage(w http.ResponseWriter, r *http.Request) {
 	for _, k := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope", "resource"} {
 		hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(q.Get(k)) + `">`
 	}
-	body := pageHead("Autorizar") + `<div class="login"><h1>ThowiShell</h1><div class="card">` +
+	body := pageHead("Autorizar") + `<div class="login">` + publicHead() + `<div class="card">` +
 		`<h2>Autorizar a ` + html.EscapeString(name) + `</h2>` +
 		`<p class="muted">Tendra acceso total a esta maquina como root: terminal, archivos y comandos.</p>` +
 		`<form method="post" action="/oauth/authorize">` + hidden +

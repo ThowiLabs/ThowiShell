@@ -174,3 +174,7 @@ go build -o thowishell .
 go vet ./...
 go test ./...
 ```
+
+## Diseno
+
+Interfaz Material 3 claro/oscuro (sidebar, tarjetas, botones pill), tema persistido en el navegador.

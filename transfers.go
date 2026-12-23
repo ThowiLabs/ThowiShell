@@ -81,7 +81,7 @@ func linkPage(w http.ResponseWriter, status int, title, body string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(pageHead(title) +
-		`<main class="login"><h1>ThowiShell</h1><div class="card">` + body +
+		`<main class="login">` + publicHead() + `<div class="card">` + body +
 		`</div></main></body></html>`))
 }
 

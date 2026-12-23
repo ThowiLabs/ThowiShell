@@ -45,24 +45,35 @@ type secretRow struct {
 	Created     int64  `json:"created"`
 }
 
-// unlockSecrets deriva la clave de permanentes desde la contrasena del
-// login correcto y la deja solo en memoria.
-func (a *app) unlockSecrets(pass string) {
+// derivePermKey deriva la clave de secretos permanentes desde una
+// contrasena (salt persistida en settings).
+func (a *app) derivePermKey(pass string) ([]byte, error) {
 	var v string
 	err := a.store.db.QueryRow(`SELECT value FROM settings WHERE key='secret_salt'`).Scan(&v)
 	if err == sql.ErrNoRows {
 		salt := make([]byte, 16)
 		_, _ = rand.Read(salt)
 		v = base64.RawStdEncoding.EncodeToString(salt)
-		_, _ = a.store.db.Exec(`INSERT INTO settings(key,value) VALUES('secret_salt',?)`, v)
+		if _, err := a.store.db.Exec(`INSERT INTO settings(key,value) VALUES('secret_salt',?)`, v); err != nil {
+			return nil, err
+		}
 	} else if err != nil {
-		return
+		return nil, err
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(v)
 	if err != nil {
+		return nil, err
+	}
+	return argon2.IDKey([]byte(pass), salt, 2, 19*1024, 1, 32), nil
+}
+
+// unlockSecrets deriva la clave de permanentes desde la contrasena del
+// login correcto y la deja solo en memoria.
+func (a *app) unlockSecrets(pass string) {
+	key, err := a.derivePermKey(pass)
+	if err != nil {
 		return
 	}
-	key := argon2.IDKey([]byte(pass), salt, 2, 19*1024, 1, 32)
 	a.secretsMu.Lock()
 	a.permKey = key
 	a.secretsMu.Unlock()

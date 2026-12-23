@@ -65,10 +65,17 @@ claro y oscuro.
 
 ## Layout
 
-- Sidebar fija de **252px** (`--side`) con marca, navegación por
-  secciones y «Salir» al fondo. La sección activa va resaltada con
+- Sidebar fija de **252px** (`--side`) con marca y navegación por
+  secciones; al fondo solo la versión. Ni Cuenta ni Salir van en el
+  sidebar. La sección activa va resaltada con
   `--secondary-container`.
-- Topbar fija con botón de menú, título de la sección y toggle de tema.
+- Topbar fija con botón de menú, título de la sección, toggle de
+  tema y **dropdown de usuario arriba a la derecha** estilo Google:
+  avatar circular con el gatito morado (`assets/avatar-96/192` WebP/PNG,
+  recorte circular), al clic tarjeta flotante Material
+  con nombre de usuario, **Cuenta** y **Cerrar sesión**. Cierra con
+  clic fuera, Escape y al elegir; flechas ↑/↓ recorren opciones,
+  accesible por teclado y en móvil sigue en la topbar.
 - En escritorio la sidebar se redimensiona arrastrando su borde
   derecho (200–420px, defecto 252px): el ancho se aplica en vivo
   con `--side`, se persiste en `localStorage`
@@ -78,7 +85,7 @@ claro y oscuro.
 - En escritorio el menú colapsa la sidebar; en móvil (≤760px) la
   sidebar es overlay con scrim que cierra al tocar fuera.
 - La sidebar **completa se desplaza como un solo bloque** cuando
-  no cabe (marca, navegación, «Salir» y versión; contenedor
+  no cabe (marca, navegación y versión; contenedor
   `.sidebar-scroll` con `overflow-y:auto`, nunca solo la zona de
   links): una sola scrollbar global, fina (8px), redondeada tipo
   píldora flotante, **invisible en reposo** y revelada con
@@ -162,9 +169,21 @@ claro y oscuro.
   `data-confirm-label` vía el helper `confirmButton`. No crear un
   diálogo por fila ni por página.
 - Aplica a: revocar token, detener y eliminar túnel, eliminar
-  secreto, revocar enlace de descarga, detener o eliminar un proceso, cerrar sesión (botón «Salir»
-  del sidebar, título «Cerrar sesion», acción en primario, no
+  secreto, revocar enlace de descarga, detener o eliminar un proceso, cerrar sesión (opción
+  del dropdown de usuario, título «Cerrar sesion», acción en primario, no
   `danger`) y cualquier acción destructiva o irreversible nueva.
+- Cambiar la contraseña (página **Cuenta**, desde el dropdown de
+  usuario de la topbar, botón + modal con
+  actual/nueva/repetir) también pide esta confirmación antes de
+  enviar, con acción en primario («Cambiar»): el formulario lleva
+  `data-confirm-submit` y app.js muestra el diálogo genérico y solo
+  al confirmar envía el formulario original. El texto avisa que se
+  cierran las demás sesiones y que los secretos permanentes se
+  re-cifran con la nueva contraseña (si alguno no se puede
+  descifrar con la actual, el cambio se cancela para no perderlo).
+  La sesión actual sigue viva; error reabre el modal sin
+  contraseñas. `USER`/`PASS` de arranque solo crean el admin la
+  primera vez, no resetean la contraseña al reiniciar.
 
 ## Botones e iconos
 
@@ -312,7 +331,8 @@ claro y oscuro.
   `html/template` embebido desde `layout.go`; cada pagina solo
   aporta su contenido.
 - `assets/app.css`: todo el CSS del panel. `assets/app.js`: tema,
-  sidebar redimensionable, modales, confirmaciones y copiar.
+  sidebar redimensionable, dropdown de usuario, modales,
+  confirmaciones y copiar.
   JS por pagina solo si hace falta: `assets/terminal.js`,
   `assets/dashboard.js`, `assets/processes.js`.
 - Todo se sirve desde `/assets/...` con `go:embed`, hash en la URL

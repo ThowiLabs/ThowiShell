@@ -296,6 +296,8 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /downloads", a.requireAuth(a.createDownloadHandler))
 	mux.HandleFunc("POST /downloads/revoke/{id}", a.requireAuth(a.revokeDownloadHandler))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
+	mux.HandleFunc("GET /account", a.requireAuth(a.accountPage))
+	mux.HandleFunc("POST /account/password", a.requireAuth(a.changePassword))
 	mux.HandleFunc("GET /processes", a.requireAuth(a.processesPage))
 	mux.HandleFunc("POST /processes", a.requireAuth(a.createProcessHandler))
 	mux.HandleFunc("POST /processes/{id}/stop", a.requireAuth(a.stopProcessHandler))

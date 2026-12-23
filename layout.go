@@ -104,6 +104,10 @@ func (a *app) nav(r *http.Request) string {
 		{Href: "/connect", Icon: iconPlug, Label: "Conectar"},
 	}
 	title := "Dashboard"
+	if r.URL.Path == "/account" {
+		title = "Cuenta"
+	}
+	_, user, _ := a.store.sessionUserInfo(a.sessionToken(r))
 	for i := range items {
 		if r.URL.Path == items[i].Href {
 			items[i].Active = true
@@ -113,6 +117,8 @@ func (a *app) nav(r *http.Request) string {
 	sidebar := renderTemplate("sidebar", map[string]any{
 		"Brand": template.HTML(brandSized(120)), "Items": items,
 		"Version": displayVersion(), "Title": title,
+		"User":       user,
+		"IconUser":   template.HTML(iconUser),
 		"IconLogout": template.HTML(iconLogout),
 		"IconMenu":   template.HTML(iconMenu),
 		"IconMoon":   template.HTML(iconMoon),

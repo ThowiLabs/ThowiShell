@@ -183,9 +183,13 @@ func subtleEqual(a, b []byte) bool {
 	return diff == 0
 }
 
+// upsertAdmin crea el admin solo si no existe: USER/PASS de arranque
+// son la creacion inicial, no un reset. Si pisaran el hash en cada
+// arranque, el cambio de contrasena desde el panel se desharia al
+// reiniciar.
 func (s *store) upsertAdmin(user, pass string) error {
 	_, err := s.db.Exec(`INSERT INTO users(username,pass_hash) VALUES(?,?)
-		ON CONFLICT(username) DO UPDATE SET pass_hash=excluded.pass_hash`, user, hashPassword(pass))
+		ON CONFLICT(username) DO NOTHING`, user, hashPassword(pass))
 	return err
 }
 

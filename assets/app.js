@@ -51,6 +51,31 @@ document.getElementById('confirm-ok').className='btn '+(b.getAttribute('data-con
 d.classList.add('open');document.getElementById('confirm-cancel').focus();});
 document.addEventListener('click',function(e){
 if(e.target.closest&&e.target.closest('[data-close-modal]')&&last)last.focus();});
+// Formularios que piden confirmacion antes de enviar (ej. cambiar
+// contrasena): el POST lleva los campos del formulario, no el del
+// dialogo generico. Al confirmar se envia el formulario original.
+var pendingForm=null;
+document.addEventListener('submit',function(e){
+var f=e.target.closest?e.target.closest('form[data-confirm-submit]'):null;
+if(!f||f.dataset.confirmed)return;
+e.preventDefault();
+if(!f.reportValidity())return;
+pendingForm=f;last=f.querySelector('[type=submit]');
+var d=document.getElementById('confirm-dialog');if(!d)return;
+document.getElementById('confirm-title').textContent=f.getAttribute('data-confirm-title')||'Confirmar';
+document.getElementById('confirm-text').textContent=f.getAttribute('data-confirm-text')||'';
+var ok=document.getElementById('confirm-ok');
+ok.textContent=f.getAttribute('data-confirm-label')||'Confirmar';
+ok.className='btn '+(f.getAttribute('data-confirm-class')||'');
+d.classList.add('open');document.getElementById('confirm-cancel').focus();});
+document.addEventListener('click',function(e){
+if(!pendingForm)return;
+var ok=e.target.closest?e.target.closest('#confirm-ok'):null;
+if(!ok)return;
+e.preventDefault();
+var f=pendingForm;pendingForm=null;
+document.getElementById('confirm-dialog').classList.remove('open');
+f.dataset.confirmed='1';f.requestSubmit();});
 })();
 
 // Copiar al portapapeles: navigator.clipboard solo existe en
@@ -86,5 +111,42 @@ document.addEventListener('click',function(e){
   }else{
     feedback(b,fallback(text),text);
   }
+});
+})();
+
+// Dropdown de usuario en la topbar: avatar con inicial, Cuenta y
+// Cerrar sesion. Cierra con clic fuera, Escape y al elegir opcion;
+// flechas recorren las opciones.
+(function(){
+var btn=document.getElementById('userMenuToggle'),menu=document.getElementById('userMenu');
+if(!btn||!menu)return;
+var items=function(){return Array.prototype.slice.call(menu.querySelectorAll('[role="menuitem"]'));};
+function setOpen(open,focus){
+  menu.hidden=!open;
+  btn.setAttribute('aria-expanded',open?'true':'false');
+  if(open&&focus){var it=items();if(it.length)it[focus==='last'?it.length-1:0].focus();}
+}
+function isOpen(){return !menu.hidden;}
+btn.addEventListener('click',function(){setOpen(!isOpen());});
+btn.addEventListener('keydown',function(e){
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setOpen(true,e.key==='ArrowUp'?'last':'first');}
+});
+menu.addEventListener('click',function(e){
+  if(e.target.closest&&e.target.closest('[role="menuitem"]'))setOpen(false);
+});
+document.addEventListener('click',function(e){
+  if(isOpen()&&!e.target.closest('.user-menu'))setOpen(false);
+});
+document.addEventListener('keydown',function(e){
+  if(!isOpen())return;
+  if(e.key==='Escape'){e.preventDefault();setOpen(false);btn.focus();return;}
+  var it=items(),i=it.indexOf(document.activeElement);
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+    e.preventDefault();
+    var n=e.key==='ArrowDown'?(i+1)%it.length:(i-1+it.length)%it.length;
+    it[n].focus();
+  }else if(e.key==='Home'){e.preventDefault();it[0].focus();}
+  else if(e.key==='End'){e.preventDefault();it[it.length-1].focus();}
+  else if(e.key==='Tab'){setOpen(false);}
 });
 })();

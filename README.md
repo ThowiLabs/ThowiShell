@@ -332,6 +332,16 @@ puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
   IP real se detecta según `TRUST_PROXY` (ver arriba), sin confiar en
   cabeceras falsificables desde internet. Cookie HttpOnly/SameSite y
   CSRF en panel y terminal. Cerrar sesión pide confirmación Material.
+  La contraseña se cambia desde **Cuenta** en el panel (botón + modal
+  con la actual, la nueva y su repetición, mínimo 8 caracteres, y
+  confirmación Material antes de aplicar; los intentos fallidos
+  cuentan para el mismo rate limit). Al cambiarla se cierran las
+  demás sesiones del panel (la actual sigue) y los secretos
+  permanentes se re-cifran con la nueva contraseña en el mismo acto;
+  si alguno no se puede descifrar con la actual, el cambio se
+  cancela para no perderlo. `USER`/`PASS` de arranque solo crean el
+  admin la primera vez: ya no pisan la contraseña en cada reinicio,
+  para que el cambio desde el panel persista.
 - Tokens MCP y OAuth guardados como hash SHA-256; los del panel se
   revocan desde la UI y las conexiones OAuth se eliminan desde
   **Conexiones**. Códigos OAuth de un solo uso, PKCE S256

@@ -27,6 +27,20 @@ var logo192PNG []byte
 //go:embed assets/logo-192.webp
 var logo192WebP []byte
 
+// Avatar del dropdown de usuario (gatito morado circular).
+
+//go:embed assets/avatar-96.png
+var avatar96PNG []byte
+
+//go:embed assets/avatar-96.webp
+var avatar96WebP []byte
+
+//go:embed assets/avatar-192.png
+var avatar192PNG []byte
+
+//go:embed assets/avatar-192.webp
+var avatar192WebP []byte
+
 //go:embed assets/apple-touch-icon.png
 var appleTouchIcon []byte
 
@@ -72,6 +86,10 @@ func init() {
 	add("logo-512.webp", logo512WebP, "image/webp")
 	add("logo-192.png", logo192PNG, "image/png")
 	add("logo-192.webp", logo192WebP, "image/webp")
+	add("avatar-96.png", avatar96PNG, "image/png")
+	add("avatar-96.webp", avatar96WebP, "image/webp")
+	add("avatar-192.png", avatar192PNG, "image/png")
+	add("avatar-192.webp", avatar192WebP, "image/webp")
 	add("apple-touch-icon.png", appleTouchIcon, "image/png")
 	add("favicon-32.png", favicon32, "image/png")
 	add("favicon-16.png", favicon16, "image/png")

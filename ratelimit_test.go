@@ -192,10 +192,13 @@ func TestLogoutPideConfirmacion(t *testing.T) {
 	n, _ := resp.Body.Read(body)
 	resp.Body.Close()
 	html := string(body[:n])
-	for _, want := range []string{`data-confirm-action="/logout"`, "Cerrar sesion", "confirm-dialog"} {
+	for _, want := range []string{`data-confirm-action="/logout"`, "Cerrar sesion", "confirm-dialog", `id="userMenuToggle"`, `id="userMenu"`, `href="/account"`} {
 		if !strings.Contains(html, want) {
 			t.Errorf("panel sin %q", want)
 		}
+	}
+	if strings.Contains(html, `<a href="/account"><svg`) && strings.Count(html, `href="/account"`) != 1 {
+		t.Error("Cuenta debe estar solo en el dropdown de usuario")
 	}
 	if strings.Contains(html, "confirm(") {
 		t.Error("no debe usar confirm() nativo")

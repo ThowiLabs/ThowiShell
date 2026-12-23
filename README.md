@@ -288,12 +288,28 @@ puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
 - Quien entra, manda: expón ThowiShell solo tras TLS y con una
   contraseña fuerte. Es acceso root a la máquina.
 
+## Descargas y versiones
+
+Binarios listos en
+[GitHub Releases](https://github.com/ThowiLabs/ThowiShell/releases):
+Linux y Windows, amd64 y arm64, con `checksums.txt` SHA256.
+Elige el de tu sistema, crea un `.env` junto al binario con
+`USER` y `PASS`, y ejecútalo.
+
+Versionado semántico (`vX.Y.Z`): cada tag `v*` publica una
+release con los 4 binarios. El binario reporta su versión con
+`thowishell --version`, en el log de arranque, al pie del
+sidebar, en `system_info` y en el `serverInfo` del MCP. Las
+compilaciones de `main` sin tag reportan `dev-<commit>`.
+
 ## Desarrollo
 
 ```bash
 go build -o thowishell .
 go vet ./...
 go test ./...
+# con versión inyectada, como en las releases:
+go build -ldflags "-X main.version=0.1.0" -o thowishell .
 ```
 
 ## Diseno

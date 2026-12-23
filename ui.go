@@ -54,7 +54,7 @@ body.sidebar-resizing .sidebar,body.sidebar-resizing .main{transition:none}
 .nav a,.nav button{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 14px;border-radius:100px;color:var(--on-surface-variant);font-weight:600;background:transparent;border:0;cursor:pointer;width:100%;text-align:left;transition:.18s;white-space:nowrap;font-size:14px}
 .nav a:hover,.nav button:hover{background:var(--surface-container-high)}
 .nav a.active{background:var(--secondary-container);color:var(--on-secondary-container)}
-.side-bottom{margin-top:auto}
+.side-bottom{margin-top:auto}.side-version{padding:10px 12px 0;color:var(--on-surface-variant);font-size:11px;text-align:center}
 .main{margin-left:var(--side);min-width:0;transition:margin-left .24s ease}
 body.sidebar-hidden .sidebar{transform:translateX(-105%)}
 body.sidebar-hidden .main{margin-left:0}
@@ -359,7 +359,7 @@ func (a *app) nav(r *http.Request) string {
 	}
 	return `<aside class="sidebar" id="sidebar">` + brandSized(120) +
 		`<div class="nav-label">Panel</div><nav class="nav">` + links.String() + `</nav>` +
-		`<div class="side-bottom"><nav class="nav">` +
+		`<div class="side-bottom"><div class="side-version">ThowiShell ` + displayVersion() + `</div><nav class="nav">` +
 		`<button type="button" data-confirm-action="/logout" data-confirm-title="Cerrar sesion"` +
 		` data-confirm-text="Se cerrara tu sesion en este navegador." data-confirm-label="Cerrar sesion"` +
 		` data-confirm-class="">` + iconLogout + `Salir</button></nav></div><div class="sidebar-resize" id="sidebarResize" role="separator" aria-orientation="vertical" aria-label="Redimensionar barra lateral" aria-valuemin="200" aria-valuemax="420" aria-valuenow="252" tabindex="0" title="Arrastra para redimensionar"></div></aside>` +

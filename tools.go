@@ -222,7 +222,7 @@ func toolWebfetch(raw json.RawMessage) (string, bool) {
 	if err != nil {
 		return err.Error(), true
 	}
-	req.Header.Set("User-Agent", "ThowiShell/0.1")
+	req.Header.Set("User-Agent", "ThowiShell/"+version)
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -270,7 +270,7 @@ func toolWebfetch(raw json.RawMessage) (string, bool) {
 func toolSystemInfo() (string, bool) {
 	host, _ := os.Hostname()
 	var b strings.Builder
-	fmt.Fprintf(&b, "hostname: %s\nso: %s/%s\ncpu: %d\n", host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+	fmt.Fprintf(&b, "thowishell: %s\nhostname: %s\nso: %s/%s\ncpu: %d\n", displayVersion(), host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 	for _, line := range systemStats() {
 		b.WriteString(line + "\n")
 	}

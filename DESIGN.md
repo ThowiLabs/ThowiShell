@@ -256,3 +256,6 @@ claro y oscuro.
    incluidos.
 9. Título y descripción en `pageDescriptions`; logo/favicon salen
    del head común, sin base64 ni imágenes externas.
+
+- La versión del binario se muestra discreta al pie del sidebar
+  (texto pequeño `on-surface-variant`, sin tarjeta ni botón).

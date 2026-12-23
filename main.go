@@ -24,14 +24,29 @@ import (
 	"github.com/ThowiLabs/thowikit/terminal"
 )
 
+// version es la version del binario (semver sin la v, ej. 0.1.0).
+// La inyecta el workflow con -ldflags "-X main.version=...":
+// en releases es la del tag vX.Y.Z y en main es dev-<commit corto>.
+// Sin inyectar (go build local) queda "dev".
+var version = "dev"
+
+// displayVersion: vX.Y.Z en releases, tal cual en dev.
+func displayVersion() string {
+	if version == "dev" || len(version) > 4 && version[:4] == "dev-" {
+		return version
+	}
+	return "v" + version
+}
+
 type config struct {
-	User       string
-	Pass       string
-	Port       int
-	AppURL     string // opcional; vacio = derivar del request
-	DataDir    string
-	Shell      string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
-	TrustProxy string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
+	ShowVersion bool
+	User        string
+	Pass        string
+	Port        int
+	AppURL      string // opcional; vacio = derivar del request
+	DataDir     string
+	Shell       string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
+	TrustProxy  string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
 }
 
 // exeDir es la carpeta del binario: ahi se busca el .env y ahi vive
@@ -82,6 +97,7 @@ func loadConfig(args []string) (config, error) {
 	fData := fs.String("data-dir", "", "directorio de datos (defecto data junto al binario)")
 	fEnv := fs.String("env", ".env", "ruta del archivo .env")
 	fShell := fs.String("shell", "", "shell a usar (defecto bash en Linux, PowerShell en Windows)")
+	fVersion := fs.Bool("version", false, "imprime la version y sale")
 	fTrust := fs.String("trust-proxy", "", "proxies confiables: auto, siempre, nunca o IP/CIDR separados por comas")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
@@ -106,7 +122,7 @@ func loadConfig(args []string) (config, error) {
 		}
 		return dot[envKey]
 	}
-	cfg := config{Port: 8080, DataDir: "./data"}
+	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion}
 	cfg.Pass = pick(*fPass, "PASS")
 	switch {
 	case *fUser != "":
@@ -175,6 +191,10 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if cfg.ShowVersion {
+		fmt.Println("thowishell " + displayVersion())
+		return nil
+	}
 	if cfg.DataDir == "./data" {
 		if dir := exeDir(); dir != "" {
 			cfg.DataDir = filepath.Join(dir, "data")
@@ -228,7 +248,7 @@ func run(args []string) error {
 			a.purgeExpiredSecrets()
 		}
 	}()
-	log.Printf("ThowiShell en http://0.0.0.0:%d (datos en %s, shell %s)", cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
+	log.Printf("ThowiShell %s en http://0.0.0.0:%d (datos en %s, shell %s)", displayVersion(), cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

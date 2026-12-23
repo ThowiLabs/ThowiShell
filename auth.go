@@ -4,8 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +83,34 @@ func (a *app) validCSRF(r *http.Request) bool {
 	return got != "" && hmac.Equal([]byte(got), []byte(a.csrfToken(r)))
 }
 
+// validOrigin compara solo el host del Origin con el host esperado
+// (APP_URL si esta definida, si no el Host del request). El esquema
+// no se compara: tras un proxy o en LAN el navegador puede mandar
+// https y el servidor derivar http, y eso no es un ataque; el CSRF
+// sigue exigido aparte.
+func (a *app) validOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		log.Printf("origen rechazado %q (host %q)", origin, r.Host)
+		return false
+	}
+	expected := r.Host
+	if a.cfg.AppURL != "" {
+		if au, err := url.Parse(a.cfg.AppURL); err == nil && au.Host != "" {
+			expected = au.Host
+		}
+	}
+	if !strings.EqualFold(u.Host, expected) {
+		log.Printf("origen rechazado %q (esperado %q)", origin, expected)
+		return false
+	}
+	return true
+}
+
 // requireAuth protege el panel y la terminal. Los POST exigen CSRF y,
 // si viene Origin, que coincida con el origen publico.
 func (a *app) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -95,7 +125,7 @@ func (a *app) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost {
-			if origin := r.Header.Get("Origin"); origin != "" && origin != a.origin(r) {
+			if !a.validOrigin(r) {
 				http.Error(w, "origen no valido", http.StatusForbidden)
 				return
 			}

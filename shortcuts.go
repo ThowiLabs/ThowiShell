@@ -10,6 +10,10 @@ package main
 //     sesion y su arbol, o sea el comando se detiene.
 //   - Segundo plano: lo arranca como proceso en segundo plano
 //     (processes.go), visible y detenible en Procesos.
+// Por MCP tambien se inicia (shortcut_start: segundo plano por
+// defecto o consola efimera), se leen sus logs (shortcut_logs, la
+// ultima corrida) y se detiene (shortcut_stop), reutilizando
+// Procesos y las sesiones efimeras de terminal.
 // Solo admin autenticado en el panel y conexiones MCP autorizadas,
 // igual que el resto: aqui no hay permisos nuevos.
 
@@ -326,10 +330,12 @@ func (a *app) backgroundShortcutHandler(w http.ResponseWriter, r *http.Request) 
 		a.renderShortcuts(w, r, err.Error(), "")
 		return
 	}
-	if _, err := a.procs.start(s.Name, s.Command, s.Cwd, baseEnv(false), nil, false, ""); err != nil {
+	p, err := a.procs.start(s.Name, s.Command, s.Cwd, baseEnv(false), nil, false, "")
+	if err != nil {
 		a.renderShortcuts(w, r, err.Error(), "")
 		return
 	}
+	a.procs.tagShortcut(p, s.ID)
 	http.Redirect(w, r, "/processes", http.StatusSeeOther)
 }
 
@@ -416,4 +422,284 @@ func (a *app) toolShortcutDelete(raw json.RawMessage) (string, bool) {
 		return fmt.Sprintf("atajo %d no existe", args.ID), true
 	}
 	return fmt.Sprintf("atajo %d eliminado", args.ID), false
+}
+
+// --- MCP: iniciar, logs y detener la ultima corrida ---
+
+type shortcutRunArgs struct {
+	ID        int64  `json:"id"`
+	Mode      string `json:"mode"`
+	Offset    *int64 `json:"offset"`
+	Tail      int    `json:"tail"`
+	Force     bool   `json:"force"`
+	ProcessID int64  `json:"process_id"`
+	SessionID string `json:"session_id"`
+}
+
+// latestShortcutRun devuelve la corrida mas reciente del atajo: el
+// proceso en segundo plano o la consola efimera, lo que haya
+// arrancado despues. Solo uno de los dos viene no nulo.
+func (a *app) latestShortcutRun(id int64) (*bgProcess, *termSession) {
+	var proc *bgProcess
+	if a.procs != nil {
+		for _, p := range a.procs.list() {
+			p.mu.Lock()
+			ok := p.ShortcutID == id
+			p.mu.Unlock()
+			if ok && (proc == nil || p.Started >= proc.Started) {
+				proc = p
+			}
+		}
+	}
+	var sess *termSession
+	if a.term != nil {
+		for _, s := range a.term.list() {
+			s.mu.Lock()
+			ok := s.efimera && s.atajoID == id
+			creada := s.created
+			s.mu.Unlock()
+			if !ok {
+				continue
+			}
+			if sess == nil {
+				sess = s
+				continue
+			}
+			sess.mu.Lock()
+			antes := sess.created
+			sess.mu.Unlock()
+			if !creada.Before(antes) {
+				sess = s
+			}
+		}
+	}
+	if proc != nil && sess != nil {
+		sess.mu.Lock()
+		creada := sess.created.Unix()
+		sess.mu.Unlock()
+		if creada > proc.Started {
+			return nil, sess
+		}
+		return proc, nil
+	}
+	return proc, sess
+}
+
+func (a *app) toolShortcutStart(raw json.RawMessage) (string, bool) {
+	var args shortcutRunArgs
+	if err := json.Unmarshal(raw, &args); err != nil || args.ID == 0 {
+		return "id es obligatorio", true
+	}
+	s, err := a.shortcutByID(args.ID)
+	if err != nil {
+		return err.Error(), true
+	}
+	mode := strings.ToLower(strings.TrimSpace(args.Mode))
+	if mode == "" {
+		mode = "background"
+	}
+	switch mode {
+	case "background", "segundo_plano", "fondo":
+		p, err := a.procs.start(s.Name, s.Command, s.Cwd, baseEnv(false), nil, false, "")
+		if err != nil {
+			return err.Error(), true
+		}
+		a.procs.tagShortcut(p, s.ID)
+		out, _ := json.Marshal(map[string]any{
+			"shortcut_id": s.ID, "nombre": s.Name, "mode": "background",
+			"process_id": p.ID, "pid": p.PID, "estado": "corriendo",
+			"comando": s.Command,
+			"nota":    "Lee su salida con shortcut_logs {id} y detenlo con shortcut_stop {id}.",
+		})
+		return string(out), false
+	case "console", "consola":
+		sessID, err := a.runShortcutConsole(s)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.Marshal(map[string]any{
+			"shortcut_id": s.ID, "nombre": s.Name, "mode": "console",
+			"session_id": sessID, "estado": "corriendo",
+			"terminal": "/terminal?sesion=" + sessID,
+			"comando":  s.Command,
+			"nota":     "Consola efimera: lee su salida con shortcut_logs {id} y detenla con shortcut_stop {id}.",
+		})
+		return string(out), false
+	default:
+		return "mode debe ser background (defecto) o console", true
+	}
+}
+
+// stripANSI quita secuencias de escape para que los logs de una
+// consola se lean como texto plano.
+func stripANSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b && i+1 < len(s) {
+			switch s[i+1] {
+			case '[': // CSI ... letra final
+				i += 2
+				for i < len(s) && !(s[i] >= 0x40 && s[i] <= 0x7e) {
+					i++
+				}
+				continue
+			case ']': // OSC ... BEL o ESC \
+				i += 2
+				for i < len(s) && s[i] != 0x07 && !(s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\') {
+					i++
+				}
+				if i < len(s) && s[i] == 0x1b {
+					i++
+				}
+				continue
+			default:
+				i++
+				continue
+			}
+		}
+		if s[i] != '\r' {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func (a *app) toolShortcutLogs(raw json.RawMessage) (string, bool) {
+	var args shortcutRunArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "argumentos invalidos", true
+	}
+	var proc *bgProcess
+	var sess *termSession
+	switch {
+	case args.ProcessID > 0:
+		if a.procs != nil {
+			proc = a.procs.get(args.ProcessID)
+		}
+		if proc == nil {
+			return fmt.Sprintf("proceso %d no existe", args.ProcessID), true
+		}
+	case args.SessionID != "":
+		if a.term != nil {
+			sess = a.term.get(args.SessionID)
+		}
+		if sess == nil {
+			return "sesion " + args.SessionID + " no existe", true
+		}
+	case args.ID > 0:
+		if _, err := a.shortcutByID(args.ID); err != nil {
+			return err.Error(), true
+		}
+		proc, sess = a.latestShortcutRun(args.ID)
+		if proc == nil && sess == nil {
+			return fmt.Sprintf("el atajo %d no tiene corridas todavia: inicialo con shortcut_start", args.ID), true
+		}
+	default:
+		return "id es obligatorio", true
+	}
+	tail := args.Tail
+	if tail <= 0 || tail > procLogChunk {
+		tail = procLogChunk
+	}
+	if proc != nil {
+		var data []byte
+		var desde, hasta int64
+		var truncado bool
+		if args.Offset != nil {
+			data, desde, hasta, truncado = proc.logs.read(*args.Offset, procLogChunk)
+		} else {
+			data, desde, hasta, truncado = proc.logs.tail(tail)
+		}
+		proc.mu.Lock()
+		status, exit := proc.Status, proc.ExitCode
+		proc.mu.Unlock()
+		m := map[string]any{
+			"shortcut_id": proc.ShortcutID, "fuente": "background",
+			"process_id": proc.ID, "pid": proc.PID, "estado": status,
+			"desde": desde, "hasta": hasta, "truncado": truncado,
+			"salida": string(data),
+		}
+		if exit != nil {
+			m["exit_code"] = *exit
+		}
+		out, _ := json.Marshal(m)
+		return string(out), false
+	}
+	sess.mu.Lock()
+	var data []byte
+	var desde, hasta int64
+	var truncado bool
+	if args.Offset != nil {
+		data, desde, hasta, truncado = sess.replayLocked(*args.Offset)
+		if int64(len(data)) > procLogChunk {
+			data = data[:procLogChunk]
+			hasta = desde + procLogChunk
+		}
+	} else {
+		inicio := sess.total - int64(tail)
+		if inicio < 0 {
+			inicio = 0
+		}
+		data, desde, hasta, truncado = sess.replayLocked(inicio)
+	}
+	estado, proceso, ocupado := sess.estado, sess.proceso, sess.ocupado
+	sess.mu.Unlock()
+	out, _ := json.Marshal(map[string]any{
+		"shortcut_id": sess.atajoID, "fuente": "console",
+		"session_id": sess.id, "estado": estado, "proceso": proceso,
+		"ocupado": ocupado, "desde": desde, "hasta": hasta,
+		"truncado": truncado, "salida": stripANSI(string(data)),
+	})
+	return string(out), false
+}
+
+func (a *app) toolShortcutStop(raw json.RawMessage) (string, bool) {
+	var args shortcutRunArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return "argumentos invalidos", true
+	}
+	var proc *bgProcess
+	var sess *termSession
+	switch {
+	case args.ProcessID > 0:
+		if a.procs != nil {
+			proc = a.procs.get(args.ProcessID)
+		}
+		if proc == nil {
+			return fmt.Sprintf("proceso %d no existe", args.ProcessID), true
+		}
+	case args.SessionID != "":
+		if a.term != nil {
+			sess = a.term.get(args.SessionID)
+		}
+		if sess == nil {
+			return "sesion " + args.SessionID + " no existe", true
+		}
+	case args.ID > 0:
+		if _, err := a.shortcutByID(args.ID); err != nil {
+			return err.Error(), true
+		}
+		proc, sess = a.latestShortcutRun(args.ID)
+		if proc == nil && sess == nil {
+			return fmt.Sprintf("el atajo %d no tiene corridas que detener", args.ID), true
+		}
+	default:
+		return "id es obligatorio", true
+	}
+	if proc != nil {
+		view, err := a.procs.stop(proc.ID, args.Force)
+		if err != nil {
+			return err.Error(), true
+		}
+		view["shortcut_id"] = proc.ShortcutID
+		view["fuente"] = "background"
+		out, _ := json.Marshal(view)
+		return string(out), false
+	}
+	a.term.killSession(sess)
+	out, _ := json.Marshal(map[string]any{
+		"shortcut_id": sess.atajoID, "fuente": "console",
+		"session_id": sess.id, "estado": "detenida",
+	})
+	return string(out), false
 }

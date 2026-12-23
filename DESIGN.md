@@ -227,8 +227,14 @@ claro y oscuro.
   interno de la terminal.
 - Al redimensionar la ventana, colapsar la sidebar o cambiar el
   tema, el tamaño (columnas/filas) se recalcula y se manda al PTY.
-- **Sin scrollbar visible** (la rueda y el teclado siguen
-  funcionando).
+- **Scrollbar del historial** fina (8px), redondeada tipo píldora
+  en `--primary`, invisible en reposo y revelada al hover/foco de
+  la terminal, como la del sidebar; rueda y teclado siempre
+  funcionan y el scrollback es de 5000 líneas.
+- **Botón copiar salida** en la barra de pestañas (icono copiar,
+  tooltip «Copiar salida»): copia todo el historial del panel
+  activo como texto plano, con palomita temporal y fallback
+  `execCommand` para http://IP de LAN.
 - Colores de la terminal teñidos según el tema claro/oscuro activo,
   y cambian al alternar el tema sin recargar.
 - **Pestañas persistentes tipo screen**: barra de pestañas Material
@@ -412,7 +418,12 @@ claro y oscuro.
   el modal con los valores.
 - La consola del atajo es una sesión efímera: en Sesiones se marca
   «efímera (atajo)», no se divide y al cerrar la pestaña muere el
-  comando.
+  comando. Su salida se copia con el botón de la barra de pestañas.
+- Por MCP el agente también inicia atajos (`shortcut_start`,
+  segundo plano por defecto o consola), lee los logs de la última
+  corrida (`shortcut_logs`, offsets como `process_logs`) y la
+  detiene (`shortcut_stop`), reutilizando Procesos y sesiones
+  efímeras; cada proceso de atajo guarda su `shortcut_id`.
 
 ## Secretos
 

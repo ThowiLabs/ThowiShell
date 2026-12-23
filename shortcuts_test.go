@@ -5,8 +5,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAtajosCRUDMCP(t *testing.T) {
@@ -144,4 +148,167 @@ func TestAtajoSegundoPlano(t *testing.T) {
 		t.Fatalf("proceso del atajo: %+v", procs)
 	}
 	_, _ = a.procs.stop(procs[0].ID, true)
+}
+
+func TestAtajoStartLogsStopMCP(t *testing.T) {
+	a := testSecretsApp(t)
+	a.procs = newProcManager(a)
+	s, err := a.createShortcut(shortcut{Name: "EcoMCP",
+		Command: "echo salida-atajo-mcp; sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sin corridas: logs y stop lo dicen claro.
+	if out, isErr := a.toolShortcutLogs(json.RawMessage(
+		`{"id":` + idJSON(s.ID) + `}`)); !isErr ||
+		!strings.Contains(out, "shortcut_start") {
+		t.Fatalf("logs sin corridas: %s", out)
+	}
+	out, isErr := a.toolShortcutStart(json.RawMessage(
+		`{"id":` + idJSON(s.ID) + `}`))
+	if isErr || !strings.Contains(out, `"mode":"background"`) ||
+		!strings.Contains(out, `"process_id"`) {
+		t.Fatalf("start: %s", out)
+	}
+	// Logs de la ultima corrida, con offset para continuar.
+	var salida string
+	for i := 0; i < 50 && !strings.Contains(salida, "salida-atajo-mcp"); i++ {
+		out, isErr = a.toolShortcutLogs(json.RawMessage(
+			`{"id":` + idJSON(s.ID) + `}`))
+		if isErr {
+			t.Fatalf("logs: %s", out)
+		}
+		var logs struct {
+			Salida string `json:"salida"`
+			Hasta  int64  `json:"hasta"`
+			Fuente string `json:"fuente"`
+		}
+		if err := json.Unmarshal([]byte(out), &logs); err != nil {
+			t.Fatal(err)
+		}
+		salida = logs.Salida
+		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
+		if logs.Fuente != "background" {
+			t.Fatalf("fuente: %s", out)
+		}
+	}
+	if !strings.Contains(salida, "salida-atajo-mcp") {
+		t.Fatalf("salida sin el eco: %q", salida)
+	}
+	// El proceso quedo marcado con su atajo.
+	procs := a.procs.list()
+	if len(procs) != 1 || procs[0].ShortcutID != s.ID {
+		t.Fatalf("shortcut_id en proceso: %+v", procs)
+	}
+	out, isErr = a.toolShortcutStop(json.RawMessage(
+		`{"id":` + idJSON(s.ID) + `,"force":true}`))
+	if isErr || !strings.Contains(out, `"shortcut_id"`) {
+		t.Fatalf("stop: %s", out)
+	}
+	// Mode invalido y atajo inexistente.
+	if _, isErr := a.toolShortcutStart(json.RawMessage(
+		`{"id":` + idJSON(s.ID) + `,"mode":"inventado"}`)); !isErr {
+		t.Fatal("mode inventado debe fallar")
+	}
+	if _, isErr := a.toolShortcutStart(json.RawMessage(`{"id":9999}`)); !isErr {
+		t.Fatal("atajo inexistente debe fallar")
+	}
+}
+
+func TestAtajoConsolaLogsStopMCP(t *testing.T) {
+	m, st, dir := termTestManager(t)
+	a := &app{cfg: config{DataDir: dir}, store: st, term: m, procs: newProcManager(&app{store: st})}
+	a.procs.app = a
+	s, err := a.createShortcut(shortcut{Name: "EcoConsola",
+		Command: "echo salida-consola-mcp", Cwd: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, isErr := a.toolShortcutStart(json.RawMessage(
+		`{"id":` + idJSON(s.ID) + `,"mode":"console"}`))
+	if isErr || !strings.Contains(out, `"session_id"`) {
+		t.Fatalf("start consola: %s", out)
+	}
+	var salida string
+	for i := 0; i < 50 && !strings.Contains(salida, "salida-consola-mcp"); i++ {
+		out, isErr = a.toolShortcutLogs(json.RawMessage(
+			`{"id":` + idJSON(s.ID) + `}`))
+		if isErr {
+			t.Fatalf("logs consola: %s", out)
+		}
+		var logs struct {
+			Salida string `json:"salida"`
+			Fuente string `json:"fuente"`
+		}
+		if err := json.Unmarshal([]byte(out), &logs); err != nil {
+			t.Fatal(err)
+		}
+		salida = logs.Salida
+		time.Sleep(100 * time.Millisecond)
+		if logs.Fuente != "console" {
+			t.Fatalf("fuente consola: %s", out)
+		}
+	}
+	if !strings.Contains(salida, "salida-consola-mcp") {
+		t.Fatalf("salida consola sin el eco: %q", salida)
+	}
+	if strings.Contains(salida, "\x1b") {
+		t.Fatalf("logs de consola con ANSI sin quitar: %q", salida)
+	}
+	out, isErr = a.toolShortcutStop(json.RawMessage(
+		`{"id":` + idJSON(s.ID) + `}`))
+	if isErr || !strings.Contains(out, `"detenida"`) {
+		t.Fatalf("stop consola: %s", out)
+	}
+	if len(m.list()) != 0 {
+		t.Fatal("la consola efimera debe desaparecer al detenerla")
+	}
+}
+
+func TestStripANSI(t *testing.T) {
+	in := "\x1b[31mrojo\x1b[0m\r\n\x1b]0;titulo\x07normal"
+	if got := stripANSI(in); got != "rojo\nnormal" {
+		t.Fatalf("stripANSI: %q", got)
+	}
+}
+
+func TestAtajoConsolaMataArbol(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("solo Linux")
+	}
+	m, st, dir := termTestManager(t)
+	a := &app{cfg: config{DataDir: dir}, store: st, term: m}
+	// El comando lanza un hijo en su propio grupo (control de
+	// trabajos) y espera: cerrar la consola debe matar a ambos.
+	s, err := a.createShortcut(shortcut{Name: "Arbol", Cwd: dir,
+		Command: "sh -c 'echo $$ > hijo.pid; exec sleep 300'"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessID, err := a.runShortcutConsole(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := m.get(sessID)
+	pidFile := dir + "/hijo.pid"
+	var hijo int
+	for i := 0; i < 50 && hijo == 0; i++ {
+		if data, err := os.ReadFile(pidFile); err == nil {
+			hijo, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		if hijo == 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if hijo == 0 || !pidAlive(hijo) {
+		t.Fatalf("hijo no arranco: %d", hijo)
+	}
+	m.killSession(sess)
+	for i := 0; i < 50 && pidAlive(hijo); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if pidAlive(hijo) {
+		t.Fatalf("el hijo %d sigue vivo tras cerrar la consola del atajo", hijo)
+	}
 }

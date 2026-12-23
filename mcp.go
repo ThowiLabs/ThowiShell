@@ -183,6 +183,12 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"id": num, "name": str, "command": str, "cwd": str, "icon": str, "description": str, "note": str}, "id")},
 		{"name": "shortcut_delete", "description": "Elimina un atajo por id. No ejecuta ni detiene nada.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
+		{"name": "shortcut_start", "description": "Inicia un atajo por id. mode=background (defecto): lo arranca como proceso en segundo plano y devuelve process_id y pid. mode=console: abre su consola efimera de terminal y devuelve session_id y la ruta /terminal. Despues lee su salida con shortcut_logs {id} (la ultima corrida) y detenlo con shortcut_stop {id}. Usalo cuando el usuario pida arrancar un atajo o un servicio guardado; no uses shell para eso si ya existe el atajo (buscalo con shortcut_list).",
+			"inputSchema": obj(map[string]any{"id": num, "mode": str}, "id")},
+		{"name": "shortcut_logs", "description": "Salida reciente de la ultima corrida de un atajo por id (proceso en segundo plano o consola efimera, lo ultimo que haya arrancado). Sin offset devuelve la cola (tail bytes, max 64 KiB); con offset continua desde ahi usando el hasta anterior, como process_logs. Incluye estado y exit_code si termino. Opcional: process_id o session_id para una corrida concreta. Usalo para comprobar si un atajo arranco bien o por que fallo (puerto ocupado, error de arranque).",
+			"inputSchema": obj(map[string]any{"id": num, "offset": num, "tail": num, "process_id": num, "session_id": str})},
+		{"name": "shortcut_stop", "description": "Detiene la ultima corrida de un atajo por id: mata su proceso en segundo plano (force=true para forzar) o cierra su consola efimera con todo su arbol. Opcional: process_id o session_id para una corrida concreta.",
+			"inputSchema": obj(map[string]any{"id": num, "force": boolean, "process_id": num, "session_id": str})},
 		{"name": "taste_get", "description": "Preferencias del usuario (taste): global de ThowiShell + .thowishell/taste.md del proyecto, combinadas (el proyecto gana en conflicto), mas referencias a AGENTS.md/DESIGN.md si existen." + tasteObligation,
 			"inputSchema": obj(map[string]any{"project": str})},
 		{"name": "taste_learn", "description": "Guarda una preferencia del usuario cuando te corrija el estilo o te diga como le gusta trabajar. scope=project (defecto, requiere project, va a .thowishell/taste.md) o scope=global (aplica a todo). No duplica si ya existe una parecida.",
@@ -341,6 +347,12 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		return text(a.toolShortcutUpdate(raw))
 	case "shortcut_delete":
 		return text(a.toolShortcutDelete(raw))
+	case "shortcut_start":
+		return text(a.toolShortcutStart(raw))
+	case "shortcut_logs":
+		return text(a.toolShortcutLogs(raw))
+	case "shortcut_stop":
+		return text(a.toolShortcutStop(raw))
 	case "taste_get":
 		return text(a.toolTasteGet(raw))
 	case "taste_learn":

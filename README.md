@@ -320,7 +320,11 @@ La sección **Atajos** del panel (`/shortcuts`, en el sidebar) guarda
 comandos como tarjetas: nombre, comando (visible en la tarjeta antes
 de ejecutar), carpeta, icono, descripción y nota. El agente los crea
 y edita por MCP con `shortcut_create`, `shortcut_list`,
-`shortcut_update` y `shortcut_delete`; tú también los creas, editas
+`shortcut_update` y `shortcut_delete`, y también los inicia
+(`shortcut_start`, segundo plano por defecto o `mode:"console"`),
+lee los logs de su última corrida (`shortcut_logs`, con offsets
+para continuar) y los detiene (`shortcut_stop`); tú también los
+creas, editas
 y borras en el panel (botón + modal, confirmación Material al
 borrar). Cada tarjeta tiene dos formas de ejecutarse:
 
@@ -331,6 +335,9 @@ borrar). Cada tarjeta tiene dos formas de ejecutarse:
   ThowiShell.
 - **Segundo plano**: lo arranca como proceso en segundo plano, con
   logs y detención en **Procesos**.
+- En la consola, el botón de copiar de la barra de pestañas copia
+  toda la salida del panel activo y la scrollbar del historial se
+  revela al pasar la mano.
 
 Solo el admin autenticado en el panel y las conexiones MCP
 autorizadas pueden crear o ejecutar atajos, igual que el resto.

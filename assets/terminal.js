@@ -56,6 +56,8 @@
     abrir: '<svg viewBox="0 0 24 24"><path d="m4 17 6-5-6-5"/><path d="M12 19h8"/></svg>',
     divV: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>',
     divH: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/></svg>',
+    copiar: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    palomita: '<svg viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></svg>',
     cambiar: '<svg viewBox="0 0 24 24"><path d="M7 4 3 8l4 4"/><path d="M3 8h14"/><path d="m17 12 4 4-4 4"/><path d="M21 16H7"/></svg>'
   };
 
@@ -94,6 +96,8 @@
       'title="Quitar grupo (las terminales quedan como pestañas)" ' +
       'aria-label="Quitar grupo (las terminales quedan como pestañas)">' +
       '<span>Quitar grupo</span></button>' +
+      '<button class="icon-btn term-tab-btn" type="button" data-accion="copiar" ' +
+      'title="Copiar salida" aria-label="Copiar salida">' + ICON.copiar + '</button>' +
       '<button class="icon-btn term-tab-btn" type="button" data-accion="sesiones" ' +
       'title="Sesiones" aria-label="Sesiones">' + ICON.lista + '</button></div>' +
       '<div class="term-panes"></div>';
@@ -1149,9 +1153,58 @@
     }
     setInterval(sincroniza, 10000);
 
+    /* ---------- Copiar salida del panel activo ---------- */
+    function textoSalida(tab) {
+      var buf = tab.term.buffer.active, lineas = [];
+      for (var i = 0; i < buf.length; i++) {
+        var linea = buf.getLine(i);
+        lineas.push(linea ? linea.translateToString(true) : '');
+      }
+      while (lineas.length && !lineas[lineas.length - 1].trim()) lineas.pop();
+      return lineas.join('\n');
+    }
+    function copiarFallback(texto) {
+      var ta = document.createElement('textarea');
+      ta.value = texto; ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select(); ta.setSelectionRange(0, texto.length);
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      return ok;
+    }
+    function copiarSalida(btn) {
+      var tab = panelActivo();
+      if (!tab) return;
+      var texto = textoSalida(tab);
+      function feedback(ok) {
+        var antes = btn.innerHTML;
+        btn.innerHTML = ok ? ICON.palomita : ICON.x;
+        btn.title = ok ? 'Copiado' : 'No se pudo copiar';
+        btn.disabled = true;
+        setTimeout(function () {
+          btn.innerHTML = antes; btn.title = 'Copiar salida';
+          btn.disabled = false;
+        }, 1600);
+        if (!ok) window.prompt('Copia la salida:', texto);
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(texto).then(
+          function () { feedback(true); },
+          function () { feedback(copiarFallback(texto)); });
+      } else {
+        /* http://IP de LAN: no hay navigator.clipboard. */
+        feedback(copiarFallback(texto));
+      }
+    }
+
     /* ---------- Atajos y botones ---------- */
     el.querySelector('[data-accion="nueva"]').addEventListener('click', nuevaTab);
     el.querySelector('[data-accion="sesiones"]').addEventListener('click', sesiones);
+    el.querySelector('[data-accion="copiar"]').addEventListener('click', function () {
+      copiarSalida(this);
+    });
     el.querySelector('[data-accion="dividir-v"]').addEventListener('click', function () { dividir('v'); });
     el.querySelector('[data-accion="dividir-h"]').addEventListener('click', function () { dividir('h'); });
     quitarGrupoBtn.addEventListener('click', function () {

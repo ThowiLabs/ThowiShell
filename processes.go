@@ -95,17 +95,18 @@ func (b *logBuffer) tail(limit int) (data []byte, desde, hasta int64, truncado b
 }
 
 type bgProcess struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"nombre"`
-	Command  string `json:"comando"`
-	Cwd      string `json:"cwd,omitempty"`
-	PID      int    `json:"pid"`
-	Status   string `json:"estado"` // corriendo | terminado
-	ExitCode *int   `json:"exit_code"`
-	Started  int64  `json:"inicio"`
-	Ended    int64  `json:"fin,omitempty"`
-	Elevated bool   `json:"elevado,omitempty"`
-	Adopted  bool   `json:"adoptado,omitempty"`
+	ID         int64  `json:"id"`
+	Name       string `json:"nombre"`
+	Command    string `json:"comando"`
+	Cwd        string `json:"cwd,omitempty"`
+	PID        int    `json:"pid"`
+	Status     string `json:"estado"` // corriendo | terminado
+	ExitCode   *int   `json:"exit_code"`
+	Started    int64  `json:"inicio"`
+	Ended      int64  `json:"fin,omitempty"`
+	Elevated   bool   `json:"elevado,omitempty"`
+	Adopted    bool   `json:"adoptado,omitempty"`
+	ShortcutID int64  `json:"shortcut_id,omitempty"`
 
 	mu       sync.Mutex
 	logs     *logBuffer
@@ -142,6 +143,9 @@ func (p *bgProcess) view() map[string]any {
 	if p.Adopted {
 		m["adoptado"] = true
 	}
+	if p.ShortcutID > 0 {
+		m["shortcut_id"] = p.ShortcutID
+	}
 	if p.Status == "corriendo" {
 		if p.cpuPct > 0 {
 			m["cpu_pct"] = round1(p.cpuPct)
@@ -171,7 +175,7 @@ func newProcManager(a *app) *procManager {
 // por pid = adoptado; muerto = terminado sin exit_code conocido.
 func (m *procManager) loadPersisted() {
 	rows, err := m.app.store.db.Query(
-		`SELECT id,name,command,cwd,pid,status,exit_code,started,ended,elevated FROM processes ORDER BY id`)
+		`SELECT id,name,command,cwd,pid,status,exit_code,started,ended,elevated,shortcut_id FROM processes ORDER BY id`)
 	if err != nil {
 		return
 	}
@@ -182,7 +186,7 @@ func (m *procManager) loadPersisted() {
 		var exit sql.NullInt64
 		var elevated int
 		if err := rows.Scan(&p.ID, &p.Name, &p.Command, &p.Cwd, &p.PID, &p.Status,
-			&exit, &p.Started, &p.Ended, &elevated); err != nil {
+			&exit, &p.Started, &p.Ended, &elevated, &p.ShortcutID); err != nil {
 			continue
 		}
 		p.Elevated = elevated != 0
@@ -278,6 +282,15 @@ func (m *procManager) get(id int64) *bgProcess {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.all[id]
+}
+
+// tagShortcut marca el proceso como ejecucion de un atajo para que
+// shortcut_logs/stop encuentren su ultima corrida.
+func (m *procManager) tagShortcut(p *bgProcess, shortcutID int64) {
+	p.mu.Lock()
+	p.ShortcutID = shortcutID
+	p.mu.Unlock()
+	_, _ = m.app.store.db.Exec(`UPDATE processes SET shortcut_id=? WHERE id=?`, shortcutID, p.ID)
 }
 
 func (m *procManager) list() []*bgProcess {

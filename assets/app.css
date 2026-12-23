@@ -170,8 +170,12 @@ body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;displa
 .term-renombrar-panel:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .term-elegir{width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .term-elegir:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
-#term .xterm,#term .xterm-viewport,#term .xterm-screen{scrollbar-width:none;-ms-overflow-style:none}
-#term .xterm-viewport::-webkit-scrollbar,#term::-webkit-scrollbar{display:none;width:0;height:0}
+#term .xterm-viewport{scrollbar-width:thin;scrollbar-color:transparent transparent}
+#term:hover .xterm-viewport,#term:focus-within .xterm-viewport{scrollbar-color:var(--primary) transparent}
+#term .xterm-viewport::-webkit-scrollbar{width:8px}
+#term .xterm-viewport::-webkit-scrollbar-track{background:transparent}
+#term .xterm-viewport::-webkit-scrollbar-thumb{background:transparent;border-radius:999px}
+#term:hover .xterm-viewport::-webkit-scrollbar-thumb,#term:focus-within .xterm-viewport::-webkit-scrollbar-thumb{background:var(--primary)}
 .term-grupo{position:absolute;inset:0;display:none}
 .term-grupo.activa{display:flex}
 .term-grupo.div-v{flex-direction:row}

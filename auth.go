@@ -128,7 +128,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.limit.recordSuccess(ip, user)
-	a.unlockSecrets(pass) // clave de secretos permanentes, solo en memoria
+	a.unlockSecrets(pass) // migra permanentes viejos una ultima vez
 	tok, err := a.store.createSession(id)
 	if err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)

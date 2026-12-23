@@ -52,6 +52,8 @@ func TestCambiarContrasena(t *testing.T) {
 	if err := a.saveSecret(0, "PERM_PRUEBA", "permanente", "", "valor-secreto"); err != nil {
 		t.Fatal(err)
 	}
+	// Viejo de contrasena sin migrar: el cambio lo migra.
+	insertLegacyPermanente(t, a, "PERM_VIEJO", "secreto", "valor-viejo")
 	csrf := accountCSRF(t, c, srv)
 
 	if code, body := postPassword(t, c, srv, csrf, "mala", "nueva-clave-1", "nueva-clave-1"); code != http.StatusUnauthorized ||
@@ -90,19 +92,16 @@ func TestCambiarContrasena(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Dashboard") {
 		t.Fatalf("login con la nueva: %d", resp.StatusCode)
 	}
-	// Secreto permanente re-cifrado: desbloquea con la nueva.
-	if v, err := a.secretValue("PERM_PRUEBA"); err != nil || v != "valor-secreto" {
-		t.Fatalf("secreto tras cambio: %q %v", v, err)
-	}
+	// Permanentes ya no dependen de la contrasena: sin clave en
+	// memoria siguen usables, y el viejo quedo migrado en el cambio.
 	a.secretsMu.Lock()
 	a.permKey = nil
 	a.secretsMu.Unlock()
-	a.unlockSecrets("secreto")
-	if _, err := a.secretValue("PERM_PRUEBA"); err == nil {
-		t.Fatal("con la clave vieja no debe descifrar")
+	b := &app{cfg: a.cfg, store: a.store}
+	if v, err := b.secretValue("PERM_PRUEBA"); err != nil || v != "valor-secreto" {
+		t.Fatalf("secreto tras cambio sin login: %q %v", v, err)
 	}
-	a.unlockSecrets("nueva-clave-1")
-	if v, err := a.secretValue("PERM_PRUEBA"); err != nil || v != "valor-secreto" {
-		t.Fatalf("secreto con la nueva: %q %v", v, err)
+	if v, err := b.secretValue("PERM_VIEJO"); err != nil || v != "valor-viejo" {
+		t.Fatalf("viejo migrado en el cambio: %q %v", v, err)
 	}
 }

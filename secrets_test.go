@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +11,8 @@ import (
 
 func testSecretsApp(t *testing.T) *app {
 	t.Helper()
-	st, err := openStore(filepath.Join(t.TempDir(), "test.db"))
+	dir := t.TempDir()
+	st, err := openStore(filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,7 +20,7 @@ func testSecretsApp(t *testing.T) *app {
 	if _, err := st.appKey(); err != nil {
 		t.Fatal(err)
 	}
-	return &app{store: st}
+	return &app{cfg: config{DataDir: dir}, store: st}
 }
 
 func TestSecretoTemporal(t *testing.T) {
@@ -68,27 +70,80 @@ func TestSecretoTemporalExpirado(t *testing.T) {
 	}
 }
 
-func TestSecretoPermanenteBloqueado(t *testing.T) {
-	a := testSecretsApp(t)
-	// Sin login (sin clave en memoria) no se puede ni guardar.
-	if err := a.saveSecret(0, "GH_TOKEN", "permanente", "", "ghp_x"); err == nil ||
-		!strings.Contains(err.Error(), "inicia sesión en el panel") {
-		t.Fatalf("debe pedir login: %v", err)
+func insertLegacyPermanente(t *testing.T, a *app, name, pass, value string) {
+	t.Helper()
+	key, err := a.derivePermKey(pass)
+	if err != nil {
+		t.Fatal(err)
 	}
-	a.unlockSecrets("clave-admin")
+	ct, nonce, err := encryptSecret(key, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created,wrapped,key_version)
+		VALUES(?,'permanente','',?,?,'guardado',0,?,0,0)`, name, ct, nonce, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecretoPermanenteSinLogin(t *testing.T) {
+	a := testSecretsApp(t)
+	// Sin login se guarda y se usa: clave del servidor en datos.
 	if err := a.saveSecret(0, "GH_TOKEN", "permanente", "", "ghp_x"); err != nil {
 		t.Fatal(err)
 	}
-	// Simula reinicio: otra app sobre la misma BD, sin clave en memoria.
-	b := &app{store: a.store}
-	if _, err := b.secretValue("GH_TOKEN"); err == nil ||
-		!strings.Contains(err.Error(), "inicia sesión en el panel para desbloquear") {
-		t.Fatalf("bloqueado tras reinicio: %v", err)
+	if got, err := a.secretValue("GH_TOKEN"); err != nil || got != "ghp_x" {
+		t.Fatalf("sin login: %q %v", got, err)
 	}
-	b.unlockSecrets("clave-admin")
-	got, err := b.secretValue("GH_TOKEN")
-	if err != nil || got != "ghp_x" {
-		t.Fatalf("desbloqueado: %q %v", got, err)
+	// Archivo de clave con permisos 600.
+	info, err := os.Stat(filepath.Join(a.cfg.DataDir, "secrets.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("secrets.key permisos %o, quiero 600", info.Mode().Perm())
+	}
+	// Reinicio de verdad: cerrar y reabrir la BD, app nueva sin login.
+	dir := a.cfg.DataDir
+	if err := a.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := openStore(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b := &app{cfg: config{DataDir: dir}, store: st}
+	if got, err := b.secretValue("GH_TOKEN"); err != nil || got != "ghp_x" {
+		t.Fatalf("tras reinicio sin login: %q %v", got, err)
+	}
+}
+
+func TestSecretoPermanenteViejoMigra(t *testing.T) {
+	a := testSecretsApp(t)
+	insertLegacyPermanente(t, a, "VIEJO", "clave-admin", "valor-viejo")
+	// Sin login: error de migracion pendiente, sin bloquear a los nuevos.
+	if _, err := a.secretValue("VIEJO"); err == nil ||
+		!strings.Contains(err.Error(), "pendiente de migrar") {
+		t.Fatalf("viejo sin migrar: %v", err)
+	}
+	if err := a.saveSecret(0, "NUEVO", "permanente", "", "valor-nuevo"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.secretValue("NUEVO"); err != nil || got != "valor-nuevo" {
+		t.Fatalf("nuevo con viejo pendiente: %q %v", got, err)
+	}
+	// Primer login: migra una ultima vez.
+	a.unlockSecrets("clave-admin")
+	var version int
+	_ = a.store.db.QueryRow(`SELECT key_version FROM secrets WHERE name='VIEJO'`).Scan(&version)
+	if version != secretKeyVersionServer {
+		t.Fatalf("key_version tras migrar: %d", version)
+	}
+	// Reinicio sin login: ya usable.
+	b := &app{cfg: a.cfg, store: a.store}
+	if got, err := b.secretValue("VIEJO"); err != nil || got != "valor-viejo" {
+		t.Fatalf("migrado tras reinicio sin login: %q %v", got, err)
 	}
 }
 
@@ -186,34 +241,23 @@ func TestPermanentePorURLSinLogin(t *testing.T) {
 	a := testSecretsApp(t)
 	row, _ := a.createSecretRequest("GH_TOKEN", "", "permanente", 0)
 	token, _, _ := a.issueFillToken(row.ID)
-	// Sin login: se guarda envuelto con la APP_KEY.
+	// Sin login: nace con la clave del servidor, usable ya.
 	if _, err := a.fillSecret(token, "GH_TOKEN", "ghp_secreto"); err != nil {
 		t.Fatal(err)
 	}
-	var wrapped int
+	var wrapped, version int
 	var ct string
-	_ = a.store.db.QueryRow(`SELECT wrapped,ciphertext FROM secrets WHERE name='GH_TOKEN'`).Scan(&wrapped, &ct)
-	if wrapped != 1 || strings.Contains(ct, "ghp_secreto") {
-		t.Fatal("debe quedar envuelto y cifrado")
-	}
-	// Sin login no se puede usar.
-	if _, err := a.secretValue("GH_TOKEN"); err == nil ||
-		!strings.Contains(err.Error(), "inicia sesión en el panel") {
-		t.Fatalf("envuelto sin login debe bloquear: %v", err)
-	}
-	// Al iniciar sesion se re-cifra con la clave de la contrasena.
-	a.unlockSecrets("clave-admin")
-	_ = a.store.db.QueryRow(`SELECT wrapped FROM secrets WHERE name='GH_TOKEN'`).Scan(&wrapped)
-	if wrapped != 0 {
-		t.Fatal("tras login debe quedar re-cifrado")
+	_ = a.store.db.QueryRow(`SELECT wrapped,key_version,ciphertext FROM secrets WHERE name='GH_TOKEN'`).Scan(&wrapped, &version, &ct)
+	if wrapped != 0 || version != secretKeyVersionServer || strings.Contains(ct, "ghp_secreto") {
+		t.Fatal("debe nacer con clave del servidor y cifrado")
 	}
 	got, err := a.secretValue("GH_TOKEN")
 	if err != nil || got != "ghp_secreto" {
-		t.Fatalf("valor tras login: %q %v", got, err)
+		t.Fatalf("valor sin login: %q %v", got, err)
 	}
-	// Y tras reinicio vuelve a bloquear hasta el login.
-	b := &app{store: a.store}
-	if _, err := b.secretValue("GH_TOKEN"); err == nil {
-		t.Fatal("tras reinicio debe bloquear")
+	// Tras reinicio sigue usable sin login.
+	b := &app{cfg: a.cfg, store: a.store}
+	if got, err := b.secretValue("GH_TOKEN"); err != nil || got != "ghp_secreto" {
+		t.Fatalf("tras reinicio sin login: %q %v", got, err)
 	}
 }

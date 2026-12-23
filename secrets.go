@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,9 +29,12 @@ import (
 // shell (env_secrets), sin pasar por el comando ni por la respuesta.
 //
 // Temporal: clave derivada de la APP_KEY persistida, expira en <=24 h.
-// Permanente: clave Argon2id derivada de la contrasena del admin; solo
-// vive en memoria tras un login correcto. Tras reiniciar el servidor
-// hay que iniciar sesion en el panel para desbloquearlos.
+// Permanente: clave del servidor guardada en data/secrets.key (600),
+// generada sola; usable tras reiniciar sin iniciar sesion. Compromiso:
+// quien tenga acceso a los datos del servidor puede descifrarlos,
+// igual que con la APP_KEY. Los permanentes viejos cifrados con la
+// contrasena (key_version<2) migran a esta clave en el primer login
+// o cambio de contrasena; los envueltos con APP_KEY migran solos.
 
 var secretNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -43,10 +48,15 @@ type secretRow struct {
 	Status      string `json:"status"`
 	Expires     int64  `json:"expires"`
 	Created     int64  `json:"created"`
+	KeyVersion  int    `json:"key_version,omitempty"`
 }
 
-// derivePermKey deriva la clave de secretos permanentes desde una
-// contrasena (salt persistida en settings).
+// key_version 2 = clave del servidor (secrets.key). 0 = esquema viejo:
+// contrasena del admin, o envuelto con APP_KEY si wrapped=1.
+const secretKeyVersionServer = 2
+
+// derivePermKey deriva la clave VIEJA de permanentes desde una
+// contrasena (salt persistida en settings). Solo para migrar.
 func (a *app) derivePermKey(pass string) ([]byte, error) {
 	var v string
 	err := a.store.db.QueryRow(`SELECT value FROM settings WHERE key='secret_salt'`).Scan(&v)
@@ -67,8 +77,74 @@ func (a *app) derivePermKey(pass string) ([]byte, error) {
 	return argon2.IDKey([]byte(pass), salt, 2, 19*1024, 1, 32), nil
 }
 
-// unlockSecrets deriva la clave de permanentes desde la contrasena del
-// login correcto y la deja solo en memoria.
+// serverSecretKey lee o genera data/secrets.key (32 bytes, 600). Es la
+// clave de los permanentes nuevos: no depende de la contrasena ni de
+// iniciar sesion. Quien tenga los datos del servidor puede descifrarlos.
+func (a *app) serverSecretKey() ([]byte, error) {
+	a.secretsMu.Lock()
+	defer a.secretsMu.Unlock()
+	if len(a.serverKey) == 32 {
+		return a.serverKey, nil
+	}
+	dir := a.cfg.DataDir
+	if dir == "" || dir == "./data" {
+		dir = a.store.dir
+	}
+	if dir == "" {
+		return nil, fmt.Errorf("sin directorio de datos para la clave de secretos")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "secrets.key")
+	read := func() ([]byte, error) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		key, err := base64.RawStdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+		if err != nil || len(key) != 32 {
+			return nil, fmt.Errorf("clave de secretos invalida en %s", path)
+		}
+		_ = os.Chmod(path, 0o600)
+		return key, nil
+	}
+	if key, err := read(); err == nil {
+		a.serverKey = key
+		return key, nil
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if os.IsExist(err) { // otro proceso la creo a la vez
+			k, rerr := read()
+			if rerr == nil {
+				a.serverKey = k
+			}
+			return k, rerr
+		}
+		return nil, err
+	}
+	if _, err := f.WriteString(base64.RawStdEncoding.EncodeToString(key) + "\n"); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(path, 0o600)
+	a.serverKey = key
+	return key, nil
+}
+
+// unlockSecrets: tras un login correcto, migra una ultima vez los
+// permanentes viejos (contrasena o envueltos) a la clave del servidor.
+// Si todos migran, la clave de contrasena se olvida.
 func (a *app) unlockSecrets(pass string) {
 	key, err := a.derivePermKey(pass)
 	if err != nil {
@@ -77,17 +153,17 @@ func (a *app) unlockSecrets(pass string) {
 	a.secretsMu.Lock()
 	a.permKey = key
 	a.secretsMu.Unlock()
-	a.rewrapPermanentes()
+	a.migratePermanentes(key)
+	if a.legacyPermanentes() == 0 {
+		a.secretsMu.Lock()
+		a.permKey = nil
+		a.secretsMu.Unlock()
+	}
 }
 
 func (a *app) secretKey(kind string) ([]byte, error) {
 	if kind == "permanente" {
-		a.secretsMu.Lock()
-		defer a.secretsMu.Unlock()
-		if len(a.permKey) == 0 {
-			return nil, fmt.Errorf("secreto permanente bloqueado: inicia sesión en el panel para desbloquear")
-		}
-		return a.permKey, nil
+		return a.serverSecretKey()
 	}
 	appKey, err := a.store.appKey()
 	if err != nil {
@@ -97,10 +173,8 @@ func (a *app) secretKey(kind string) ([]byte, error) {
 	return sum[:], nil
 }
 
-// wrapKey cifra permanentes llenados por URL cuando aun no hay login:
-// quedan protegidos en reposo con la APP_KEY y se re-cifran con la
-// clave de la contrasena en el primer login (unlockSecrets). Hasta
-// entonces no se pueden usar (secretValue pide iniciar sesion).
+// wrapKey: clave vieja de permanentes llenados por URL sin login.
+// Esos migran solos a la clave del servidor, sin esperar login.
 func (a *app) wrapKey() ([]byte, error) {
 	appKey, err := a.store.appKey()
 	if err != nil {
@@ -116,43 +190,66 @@ func (a *app) permKeyOrNil() []byte {
 	return a.permKey
 }
 
-// rewrapPermanentes pasa los permanentes envueltos a la clave de la
-// contrasena tras un login correcto.
-func (a *app) rewrapPermanentes() {
-	key := a.permKeyOrNil()
-	if len(key) == 0 {
+// legacyPermanentes cuenta permanentes viejos de contrasena sin migrar.
+func (a *app) legacyPermanentes() int {
+	var n int
+	_ = a.store.db.QueryRow(`SELECT COUNT(*) FROM secrets
+		WHERE kind='permanente' AND status='guardado' AND wrapped=0 AND key_version<?`,
+		secretKeyVersionServer).Scan(&n)
+	return n
+}
+
+// migrateWrappedPermanentes pasa los envueltos con APP_KEY a la clave
+// del servidor. No necesita login.
+func (a *app) migrateWrappedPermanentes() { a.migratePermanentes(nil) }
+
+// migratePermanentes re-cifra permanentes viejos con la clave del
+// servidor: envueltos siempre; de contrasena solo si oldKey != nil.
+func (a *app) migratePermanentes(oldKey []byte) {
+	serverKey, err := a.serverSecretKey()
+	if err != nil {
 		return
 	}
 	wrap, err := a.wrapKey()
 	if err != nil {
 		return
 	}
-	rows, err := a.store.db.Query(`SELECT id,ciphertext,nonce FROM secrets WHERE kind='permanente' AND wrapped=1 AND status='guardado'`)
+	rows, err := a.store.db.Query(`SELECT id,ciphertext,nonce,wrapped FROM secrets
+		WHERE kind='permanente' AND status='guardado' AND key_version<?`, secretKeyVersionServer)
 	if err != nil {
 		return
 	}
 	type item struct {
 		id        int64
 		ct, nonce string
+		wrapped   int
 	}
 	var items []item
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.id, &it.ct, &it.nonce); err == nil {
+		if err := rows.Scan(&it.id, &it.ct, &it.nonce, &it.wrapped); err == nil {
 			items = append(items, it)
 		}
 	}
 	rows.Close()
 	for _, it := range items {
-		plain, err := decryptSecret(wrap, it.ct, it.nonce)
+		src := oldKey
+		if it.wrapped == 1 {
+			src = wrap
+		}
+		if len(src) == 0 {
+			continue // de contrasena y aun sin login: queda pendiente
+		}
+		plain, err := decryptSecret(src, it.ct, it.nonce)
 		if err != nil {
 			continue
 		}
-		ct, nonce, err := encryptSecret(key, plain)
+		ct, nonce, err := encryptSecret(serverKey, plain)
 		if err != nil {
 			continue
 		}
-		_, _ = a.store.db.Exec(`UPDATE secrets SET ciphertext=?,nonce=?,wrapped=0 WHERE id=?`, ct, nonce, it.id)
+		_, _ = a.store.db.Exec(`UPDATE secrets SET ciphertext=?,nonce=?,wrapped=0,key_version=? WHERE id=?`,
+			ct, nonce, secretKeyVersionServer, it.id)
 	}
 }
 
@@ -249,8 +346,8 @@ func (a *app) saveSecret(id int64, name, kind, description, value string) error 
 	return a.saveSecretMode(id, name, kind, description, value, false)
 }
 
-// allowWrap: llenado por URL sin login; un permanente se cifra con la
-// clave envolvente y se re-cifra al primer login.
+// allowWrap queda por compatibilidad: ya no hace falta envolver, el
+// permanente nace con la clave del servidor y usable sin login.
 func (a *app) saveSecretMode(id int64, name, kind, description, value string, allowWrap bool) error {
 	a.purgeExpiredSecrets()
 	if !validSecretName(name) {
@@ -262,12 +359,13 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, al
 	if value == "" {
 		return fmt.Errorf("el valor es obligatorio")
 	}
+	_ = allowWrap
 	wrapped := 0
-	key, err := a.secretKey(kind)
-	if err != nil && allowWrap && kind == "permanente" {
-		key, err = a.wrapKey()
-		wrapped = 1
+	keyVersion := 0
+	if kind == "permanente" {
+		keyVersion = secretKeyVersionServer
 	}
+	key, err := a.secretKey(kind)
 	if err != nil {
 		return err
 	}
@@ -288,8 +386,8 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, al
 	if id > 0 {
 		var fillTunnel int64
 		_ = a.store.db.QueryRow(`SELECT fill_tunnel_id FROM secrets WHERE id=?`, id).Scan(&fillTunnel)
-		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,ciphertext=?,nonce=?,status='guardado',expires=?,wrapped=?,fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`,
-			name, kind, description, ct, nonce, expires, wrapped, id)
+		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,ciphertext=?,nonce=?,status='guardado',expires=?,wrapped=?,key_version=?,fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`,
+			name, kind, description, ct, nonce, expires, wrapped, keyVersion, id)
 		if err != nil {
 			return fmt.Errorf("no se pudo guardar (nombre en uso?)")
 		}
@@ -299,18 +397,19 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, al
 		a.scheduleTunnelRemove(fillTunnel) // el tunel propio ya cumplio
 		return nil
 	}
-	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created,wrapped)
-		VALUES(?,?,?,?,?,'guardado',?,?,?)
+	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created,wrapped,key_version)
+		VALUES(?,?,?,?,?,'guardado',?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,description=excluded.description,
-		ciphertext=excluded.ciphertext,nonce=excluded.nonce,status='guardado',expires=excluded.expires,wrapped=excluded.wrapped`,
-		name, kind, description, ct, nonce, expires, time.Now().Unix(), wrapped)
+		ciphertext=excluded.ciphertext,nonce=excluded.nonce,status='guardado',expires=excluded.expires,wrapped=excluded.wrapped,key_version=excluded.key_version`,
+		name, kind, description, ct, nonce, expires, time.Now().Unix(), wrapped, keyVersion)
 	return err
 }
 
 func (a *app) listSecrets() []secretRow {
+	a.migrateWrappedPermanentes()
 	a.cleanupExpiredFill()
 	a.purgeExpiredSecrets()
-	rows, err := a.store.db.Query(`SELECT id,name,kind,description,status,expires,created FROM secrets ORDER BY status DESC, id`)
+	rows, err := a.store.db.Query(`SELECT id,name,kind,description,status,expires,created,key_version FROM secrets ORDER BY status DESC, id`)
 	if err != nil {
 		return nil
 	}
@@ -318,7 +417,7 @@ func (a *app) listSecrets() []secretRow {
 	out := []secretRow{}
 	for rows.Next() {
 		var s secretRow
-		if err := rows.Scan(&s.ID, &s.Name, &s.Kind, &s.Description, &s.Status, &s.Expires, &s.Created); err == nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.Kind, &s.Description, &s.Status, &s.Expires, &s.Created, &s.KeyVersion); err == nil {
 			out = append(out, s)
 		}
 	}
@@ -346,9 +445,9 @@ func (a *app) secretValue(name string) (string, error) {
 	}
 	var kind, status, ct, nonce string
 	var expires int64
-	var wrapped int
-	err := a.store.db.QueryRow(`SELECT kind,status,ciphertext,nonce,expires,wrapped FROM secrets WHERE name=?`, name).
-		Scan(&kind, &status, &ct, &nonce, &expires, &wrapped)
+	var wrapped, keyVersion int
+	err := a.store.db.QueryRow(`SELECT kind,status,ciphertext,nonce,expires,wrapped,key_version FROM secrets WHERE name=?`, name).
+		Scan(&kind, &status, &ct, &nonce, &expires, &wrapped, &keyVersion)
 	if err == sql.ErrNoRows {
 		return "", fmt.Errorf("secreto %s no existe; pidelo con secret_request", name)
 	}
@@ -363,11 +462,15 @@ func (a *app) secretValue(name string) (string, error) {
 		return "", fmt.Errorf("secreto temporal %s expirado; pidelo de nuevo con secret_request", name)
 	}
 	if kind == "permanente" && wrapped == 1 {
-		if len(a.permKeyOrNil()) == 0 {
-			return "", fmt.Errorf("secreto permanente bloqueado: inicia sesión en el panel para desbloquear")
-		}
-		a.rewrapPermanentes()
+		a.migrateWrappedPermanentes() // envuelto viejo: migra sin login
 		return a.secretValue(name)
+	}
+	if kind == "permanente" && keyVersion < secretKeyVersionServer {
+		// Viejo de contrasena sin migrar: no bloquea a los nuevos.
+		if key := a.permKeyOrNil(); len(key) > 0 {
+			return decryptSecret(key, ct, nonce)
+		}
+		return "", fmt.Errorf("secreto permanente %s pendiente de migrar: inicia sesión en el panel una vez para migrarlo; despues ya no hara falta", name)
 	}
 	key, err := a.secretKey(kind)
 	if err != nil {
@@ -398,11 +501,8 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 	if okMsg != "" {
 		b.WriteString(`<div class="ok">` + html.EscapeString(okMsg) + `</div>`)
 	}
-	a.secretsMu.Lock()
-	unlocked := len(a.permKey) > 0
-	a.secretsMu.Unlock()
-	if !unlocked {
-		b.WriteString(`<div class="err">Secretos permanentes bloqueados: cierra sesion y vuelve a iniciar sesion para desbloquearlos.</div>`)
+	if n := a.legacyPermanentes(); n > 0 {
+		b.WriteString(`<div class="err">Hay secretos permanentes viejos pendientes de migrar: cierra sesion y vuelve a iniciar sesion una vez para migrarlos. Los nuevos ya no necesitan login.</div>`)
 	}
 	csrf := `<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">`
 	pending := 0
@@ -465,8 +565,12 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 			if s.Expires > 0 {
 				exp = time.Unix(s.Expires, 0).Format("2006-01-02 15:04")
 			}
+			estado := s.Status
+			if s.Kind == "permanente" && s.KeyVersion < secretKeyVersionServer {
+				estado = "pendiente de migrar"
+			}
 			b.WriteString(`<tr><td><code>` + html.EscapeString(s.Name) + `</code></td><td>` + html.EscapeString(s.Kind) +
-				`</td><td>` + html.EscapeString(s.Status) + `</td><td>` + exp + `</td>` +
+				`</td><td>` + html.EscapeString(estado) + `</td><td>` + exp + `</td>` +
 				`<td style="text-align:right">` + confirmButton("/secrets/delete/"+strconv.FormatInt(s.ID, 10),
 				"Eliminar secreto", "Se eliminara el secreto \u00ab"+s.Name+"\u00bb. No se puede recuperar.",
 				"Eliminar", iconTrash, "danger") + `</td></tr>`)

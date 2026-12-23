@@ -187,9 +187,11 @@ type app struct {
 	tunnels *tunnelManager
 	procs   *procManager
 	metrics *metricsSampler
-	// Clave de secretos permanentes: solo en memoria tras login.
+	// permKey: solo clave vieja (contrasena) en memoria para migrar
+	// permanentes antiguos. serverKey: clave persistida en datos.
 	secretsMu sync.Mutex
 	permKey   []byte
+	serverKey []byte
 	// Tuneles propios en vias de detencion: no reutilizarlos.
 	removingMu sync.Mutex
 	removing   map[int64]bool
@@ -252,7 +254,11 @@ func runCtx(ctx context.Context, args []string) error {
 	a.tunnels = newTunnelManager(st)
 	a.procs = newProcManager(a)
 	a.metrics = newMetricsSampler()
-	a.cleanupExpiredFill() // enlaces vencidos: fuera token y tunel propio
+	if _, err := a.serverSecretKey(); err != nil { // se genera sola en datos (600)
+		log.Printf("clave de secretos permanentes: %v", err)
+	}
+	a.migrateWrappedPermanentes() // envueltos viejos: migran sin login
+	a.cleanupExpiredFill()        // enlaces vencidos: fuera token y tunel propio
 	a.cleanupExpiredLinks()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()

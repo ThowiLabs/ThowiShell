@@ -324,18 +324,21 @@ esa base; si no, se crea un túnel Gradio temporal al puerto local que
 se detiene solo al guardar o al expirar el enlace (un túnel ya activo
 al mismo puerto se reutiliza y no se detiene). La pestaña **Secretos**
 del panel (`/secrets`) sigue para ver, gestionar y crear directo.
-Un permanente llenado por URL sin sesión queda cifrado con la
-`APP_KEY` y se re-cifra con tu contraseña en el primer login; hasta
-entonces no se puede usar.
+Un permanente llenado por URL sin sesión queda usable de inmediato,
+sin esperar login.
 
 - **Temporal**: expira en máximo 24 h y se borra solo. Cifrado
   AES-256-GCM con clave derivada de la `APP_KEY`.
-- **Permanente**: sin expiración. Cifrado AES-256-GCM con clave
-  Argon2id derivada de tu contraseña; la clave solo vive en memoria
-  tras iniciar sesión en el panel. Tras reiniciar el servidor, los
-  permanentes quedan bloqueados hasta que inicies sesión. Si cambias
-  la contraseña del admin, los permanentes viejos ya no se podrán
-  descifrar.
+- **Permanente**: sin expiración. Cifrado AES-256-GCM con una clave
+  del servidor guardada en `data/secrets.key` (permisos 600, generada
+  sola en el primer arranque). No depende de tu contraseña ni de
+  iniciar sesión: tras reiniciar sigue usable. El compromiso es
+  honesto: quien tenga acceso a los datos del servidor (BD +
+  `secrets.key`) puede descifrarlos, igual que con la `APP_KEY`;
+  protege ese directorio. Los permanentes viejos cifrados con la
+  contraseña migran a esta clave en el primer login o cambio de
+  contraseña tras actualizar; hasta migrar, solo esos piden iniciar
+  sesión una vez y no bloquean a los nuevos.
 
 El agente usa un secreto con `shell` y `env_secrets: ["HF_TOKEN"]`:
 se inyecta como variable de entorno del comando, sin pasar por el
@@ -441,10 +444,10 @@ puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
   con la actual, la nueva y su repetición, mínimo 8 caracteres, y
   confirmación Material antes de aplicar; los intentos fallidos
   cuentan para el mismo rate limit). Al cambiarla se cierran las
-  demás sesiones del panel (la actual sigue) y los secretos
-  permanentes se re-cifran con la nueva contraseña en el mismo acto;
-  si alguno no se puede descifrar con la actual, el cambio se
-  cancela para no perderlo. `USER`/`PASS` de arranque solo crean el
+  demás sesiones del panel (la actual sigue). Los secretos
+  permanentes ya no dependen de la contraseña y no se re-cifran; si
+  queda alguno viejo sin migrar, se migra en el mismo acto y si no
+  se puede descifrar con la actual, el cambio se cancela. `USER`/`PASS` de arranque solo crean el
   admin la primera vez: ya no pisan la contraseña en cada reinicio,
   para que el cambio desde el panel persista.
 - Tokens MCP y OAuth guardados como hash SHA-256; los del panel se

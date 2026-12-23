@@ -40,12 +40,12 @@ func (a *app) renderAccount(w http.ResponseWriter, r *http.Request, errMsg strin
 	}
 	b.WriteString(`<div class="card"><h2>` + html.EscapeString(user) + `</h2>` +
 		`<p class="muted">Al cambiar la contrasena se cierran las demas sesiones del panel. ` +
-		`Los secretos permanentes se re-cifran con la nueva contrasena en el mismo acto; ` +
-		`si alguno no se puede descifrar con la actual, el cambio se cancela para no perderlo.</p>` +
+		`Los secretos permanentes ya no dependen de la contrasena; si queda alguno viejo sin migrar, ` +
+		`se migra en el mismo acto y si no se puede descifrar con la actual, el cambio se cancela.</p>` +
 		`<button class="btn" type="button" data-open-modal="modal-password">` + iconKey + `Cambiar contrasena</button></div>`)
 	form := `<form method="post" action="/account/password" data-confirm-submit` +
 		` data-confirm-title="Cambiar contrasena"` +
-		` data-confirm-text="Se cambiara tu contrasena y se cerraran las demas sesiones del panel. Los secretos permanentes se re-cifraran con la nueva contrasena; si alguno no se puede descifrar con la actual, el cambio se cancela."` +
+		` data-confirm-text="Se cambiara tu contrasena y se cerraran las demas sesiones del panel. Los secretos permanentes ya no dependen de la contrasena; los viejos sin migrar se migran en el mismo acto."` +
 		` data-confirm-label="Cambiar" data-confirm-class="">` +
 		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">`
 	if errMsg != "" {
@@ -54,8 +54,7 @@ func (a *app) renderAccount(w http.ResponseWriter, r *http.Request, errMsg strin
 	form += `<label>Contrasena actual</label><input name="current" type="password" autocomplete="current-password" required>` +
 		`<label>Nueva contrasena</label><input name="new" type="password" autocomplete="new-password" minlength="8" required>` +
 		`<label>Repetir nueva contrasena</label><input name="repeat" type="password" autocomplete="new-password" minlength="8" required>` +
-		`<p class="muted">Minimo 8 caracteres. Los secretos permanentes se re-cifran con la nueva; ` +
-		`si alguno no se puede descifrar con la actual, el cambio se cancela para no perderlo.</p>` +
+		`<p class="muted">Minimo 8 caracteres. Los secretos permanentes no dependen de la contrasena.</p>` +
 		`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>` +
 		`<button class="btn" type="submit">` + iconCheck + `Cambiar contrasena</button></div></form>`
 	b.WriteString(modalHTML("modal-password", "Cambiar contrasena", errMsg != "", form))
@@ -64,7 +63,7 @@ func (a *app) renderAccount(w http.ResponseWriter, r *http.Request, errMsg strin
 }
 
 // changePassword verifica la actual (con el rate limit de login),
-// valida la nueva, re-cifra los secretos permanentes y cierra las
+// valida la nueva, migra permanentes viejos si quedan y cierra las
 // demas sesiones. La sesion actual sigue viva.
 func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	userID, user, ok := a.store.sessionUserInfo(a.sessionToken(r))
@@ -106,16 +105,16 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "La nueva contrasena debe ser distinta de la actual.")
 		return
 	}
-	// Re-cifrado de permanentes: descifrar con la clave de la actual
-	// y cifrar con la de la nueva, todo antes de tocar la BD. Los
-	// envueltos (wrapped, llenados por URL sin login) no dependen de
-	// la contrasena y se re-cifran en el proximo login.
+	// Permanentes migrados no dependen de la contrasena: no se tocan.
+	// Los viejos sin migrar se pasan a la clave del servidor aqui,
+	// descifrando con la actual, todo antes de tocar la BD.
+	a.migrateWrappedPermanentes()
 	oldKey, err := a.derivePermKey(current)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Error interno al preparar el cambio.")
 		return
 	}
-	newKey, err := a.derivePermKey(nueva)
+	newKey, err := a.serverSecretKey()
 	if err != nil {
 		fail(http.StatusInternalServerError, "Error interno al preparar el cambio.")
 		return
@@ -126,7 +125,7 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	var recifrados []recifrado
 	rows, err := a.store.db.Query(`SELECT id,name,ciphertext,nonce FROM secrets
-		WHERE kind='permanente' AND wrapped=0 AND status='guardado'`)
+		WHERE kind='permanente' AND wrapped=0 AND status='guardado' AND key_version<2`)
 	if err != nil {
 		fail(http.StatusInternalServerError, "Error interno al preparar el cambio.")
 		return
@@ -167,7 +166,7 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, rc := range recifrados {
-		if _, err := tx.Exec(`UPDATE secrets SET ciphertext=?,nonce=? WHERE id=?`, rc.ct, rc.nonce, rc.id); err != nil {
+		if _, err := tx.Exec(`UPDATE secrets SET ciphertext=?,nonce=?,wrapped=0,key_version=2 WHERE id=?`, rc.ct, rc.nonce, rc.id); err != nil {
 			fail(http.StatusInternalServerError, "Error interno al aplicar el cambio.")
 			return
 		}
@@ -184,8 +183,8 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	a.limit.recordSuccess(ip, user)
 	a.secretsMu.Lock()
-	a.permKey = newKey
+	a.permKey = nil // ya no hace falta clave de contrasena
 	a.secretsMu.Unlock()
-	log.Printf("contrasena cambiada usuario=%q secretos_recifrados=%d", user, len(recifrados))
+	log.Printf("contrasena cambiada usuario=%q secretos_migrados=%d", user, len(recifrados))
 	http.Redirect(w, r, "/account?ok=1", http.StatusSeeOther)
 }

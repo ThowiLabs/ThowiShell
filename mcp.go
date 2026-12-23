@@ -152,7 +152,7 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "tunnel_stop", "description": "Detiene un tunel Gradio por id. La fila se conserva y puede reactivarse desde el panel.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
-		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: devuelve una URL de llenado con token temporal de un solo uso (30 min, sin login; con APP_URL usa esa base y si no crea un tunel Gradio temporal que se detiene al guardar o expirar). Dale esa URL al usuario: ahi pega el valor y puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado y se desbloquea al iniciar sesion en el panel. Despues usa el secreto con shell y env_secrets, nunca lo imprimas.",
+		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: devuelve una URL de llenado con token temporal de un solo uso (30 min, sin login; con APP_URL usa esa base y si no crea un tunel Gradio temporal que se detiene al guardar o expirar). Dale esa URL al usuario: ahi pega el valor y puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado con la clave del servidor y usable tras reiniciar sin iniciar sesion (los viejos de contrasena migran en el proximo login). Despues usa el secreto con shell y env_secrets, nunca lo imprimas.",
 			"inputSchema": obj(map[string]any{"name": str, "description": str, "kind": str, "ttl_hours": num}, "name")},
 		{"name": "secret_list", "description": "Lista secretos y solicitudes pendientes: solo metadatos (nombre, tipo, estado, expiracion), nunca valores.",
 			"inputSchema": obj(map[string]any{})},

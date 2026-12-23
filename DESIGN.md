@@ -178,9 +178,11 @@ claro y oscuro.
   enviar, con acción en primario («Cambiar»): el formulario lleva
   `data-confirm-submit` y app.js muestra el diálogo genérico y solo
   al confirmar envía el formulario original. El texto avisa que se
-  cierran las demás sesiones y que los secretos permanentes se
-  re-cifran con la nueva contraseña (si alguno no se puede
-  descifrar con la actual, el cambio se cancela para no perderlo).
+  cierran las demás sesiones. Los secretos permanentes no dependen
+  de la contraseña (clave en `data/secrets.key`, 600, usable tras
+  reiniciar sin login); el panel Secretos solo avisa si quedan
+  viejos pendientes de migrar, nunca «bloqueado por sesión» para
+  los migrados o nuevos.
   La sesión actual sigue viva; error reabre el modal sin
   contraseñas. `USER`/`PASS` de arranque solo crean el admin la
   primera vez, no resetean la contraseña al reiniciar.

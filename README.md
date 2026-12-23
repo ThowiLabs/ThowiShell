@@ -49,7 +49,30 @@ OAuth 2.1 con registro dinámico y PKCE, o token Bearer creado en la
 pestaña **Tokens** del panel (guardado como hash, revocable).
 
 Herramientas: `exec`, `read_file`, `write_file`, `list_dir`,
-`tunnel_create`, `tunnel_list`, `tunnel_stop`. Todo como root.
+`edit_file`, `grep`, `glob`, `webfetch`, `system_info`,
+`tunnel_create`, `tunnel_list`, `tunnel_stop`,
+`secret_request`, `secret_list`, `secret_delete`. Todo como root.
+
+## Secretos
+
+El agente puede pedir un dato sensible (token de HF, GitHub...) con
+`secret_request` sin verlo nunca: crea una solicitud pendiente y tú
+pegas el valor en la pestaña **Secretos** del panel (`/secrets`),
+donde puedes editar el nombre de la variable antes de guardar.
+También puedes crear secretos directo desde el panel.
+
+- **Temporal**: expira en máximo 24 h y se borra solo. Cifrado
+  AES-256-GCM con clave derivada de la `APP_KEY`.
+- **Permanente**: sin expiración. Cifrado AES-256-GCM con clave
+  Argon2id derivada de tu contraseña; la clave solo vive en memoria
+  tras iniciar sesión en el panel. Tras reiniciar el servidor, los
+  permanentes quedan bloqueados hasta que inicies sesión. Si cambias
+  la contraseña del admin, los permanentes viejos ya no se podrán
+  descifrar.
+
+El agente usa un secreto con `exec` y `env_secrets: ["HF_TOKEN"]`:
+se inyecta como variable de entorno del comando, sin pasar por el
+comando ni por la respuesta. `secret_list` solo devuelve metadatos.
 
 ### Claude / Muse
 

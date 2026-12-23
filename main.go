@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -122,6 +123,9 @@ type app struct {
 	term    terminal.HTTP
 	limit   *rateLimiter
 	tunnels *tunnelManager
+	// Clave de secretos permanentes: solo en memoria tras login.
+	secretsMu sync.Mutex
+	permKey   []byte
 }
 
 func main() {
@@ -193,6 +197,10 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /tokens", a.requireAuth(a.tokensPage))
 	mux.HandleFunc("POST /tokens", a.requireAuth(a.createToken))
 	mux.HandleFunc("POST /tokens/{id}/revoke", a.requireAuth(a.revokeToken))
+	mux.HandleFunc("GET /secrets", a.requireAuth(a.secretsPage))
+	mux.HandleFunc("POST /secrets", a.requireAuth(a.createSecretHandler))
+	mux.HandleFunc("POST /secrets/{id}/save", a.requireAuth(a.saveSecretHandler))
+	mux.HandleFunc("POST /secrets/{id}/delete", a.requireAuth(a.deleteSecretHandler))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
 	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))

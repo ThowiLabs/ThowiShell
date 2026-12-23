@@ -164,6 +164,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		renderLogin(w, next, "Usuario o contrasena incorrectos.")
 		return
 	}
+	a.unlockSecrets(pass) // clave de secretos permanentes, solo en memoria
 	tok, err := a.store.createSession(id)
 	if err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)

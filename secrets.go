@@ -1,0 +1,423 @@
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+)
+
+// Secretos: el agente pide un dato sensible con secret_request y nunca
+// ve el valor; Yahir lo pega en el panel /secrets. Se guarda cifrado
+// AES-256-GCM en SQLite y solo se inyecta como variable de entorno en
+// exec (env_secrets), sin pasar por el comando ni por la respuesta.
+//
+// Temporal: clave derivada de la APP_KEY persistida, expira en <=24 h.
+// Permanente: clave Argon2id derivada de la contrasena del admin; solo
+// vive en memoria tras un login correcto. Tras reiniciar el servidor
+// hay que iniciar sesion en el panel para desbloquearlos.
+
+var secretNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func validSecretName(name string) bool { return secretNameRe.MatchString(name) }
+
+type secretRow struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Description string `json:"description,omitempty"`
+	Status      string `json:"status"`
+	Expires     int64  `json:"expires"`
+	Created     int64  `json:"created"`
+}
+
+// unlockSecrets deriva la clave de permanentes desde la contrasena del
+// login correcto y la deja solo en memoria.
+func (a *app) unlockSecrets(pass string) {
+	var v string
+	err := a.store.db.QueryRow(`SELECT value FROM settings WHERE key='secret_salt'`).Scan(&v)
+	if err == sql.ErrNoRows {
+		salt := make([]byte, 16)
+		_, _ = rand.Read(salt)
+		v = base64.RawStdEncoding.EncodeToString(salt)
+		_, _ = a.store.db.Exec(`INSERT INTO settings(key,value) VALUES('secret_salt',?)`, v)
+	} else if err != nil {
+		return
+	}
+	salt, err := base64.RawStdEncoding.DecodeString(v)
+	if err != nil {
+		return
+	}
+	key := argon2.IDKey([]byte(pass), salt, 2, 19*1024, 1, 32)
+	a.secretsMu.Lock()
+	a.permKey = key
+	a.secretsMu.Unlock()
+}
+
+func (a *app) secretKey(kind string) ([]byte, error) {
+	if kind == "permanente" {
+		a.secretsMu.Lock()
+		defer a.secretsMu.Unlock()
+		if len(a.permKey) == 0 {
+			return nil, fmt.Errorf("secreto permanente bloqueado: inicia sesión en el panel para desbloquear")
+		}
+		return a.permKey, nil
+	}
+	appKey, err := a.store.appKey()
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(append([]byte("thowishell-secreto-temporal:"), appKey...))
+	return sum[:], nil
+}
+
+func encryptSecret(key []byte, value string) (ciphertext, nonce string, err error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", "", err
+	}
+	n := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(n); err != nil {
+		return "", "", err
+	}
+	ct := gcm.Seal(nil, n, []byte(value), nil)
+	return base64.RawStdEncoding.EncodeToString(ct), base64.RawStdEncoding.EncodeToString(n), nil
+}
+
+func decryptSecret(key []byte, ciphertext, nonce string) (string, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	ct, err1 := base64.RawStdEncoding.DecodeString(ciphertext)
+	n, err2 := base64.RawStdEncoding.DecodeString(nonce)
+	if err1 != nil || err2 != nil {
+		return "", fmt.Errorf("secreto corrupto")
+	}
+	plain, err := gcm.Open(nil, n, ct, nil)
+	if err != nil {
+		return "", fmt.Errorf("no se pudo descifrar el secreto (contrasena cambiada?)")
+	}
+	return string(plain), nil
+}
+
+func (a *app) purgeExpiredSecrets() {
+	_, _ = a.store.db.Exec(`DELETE FROM secrets WHERE kind='temporal' AND expires>0 AND expires<=?`, time.Now().Unix())
+}
+
+func clampTTL(hours int) int {
+	if hours <= 0 {
+		return 24
+	}
+	if hours > 24 {
+		return 24
+	}
+	return hours
+}
+
+// createSecretRequest crea (o actualiza) una solicitud pendiente.
+func (a *app) createSecretRequest(name, description, kind string, ttlHours int) (secretRow, error) {
+	a.purgeExpiredSecrets()
+	if !validSecretName(name) {
+		return secretRow{}, fmt.Errorf("nombre invalido: usa letras, numeros y _ sin empezar por numero")
+	}
+	if kind != "temporal" && kind != "permanente" {
+		return secretRow{}, fmt.Errorf("kind debe ser temporal o permanente")
+	}
+	expires := int64(0)
+	if kind == "temporal" {
+		expires = time.Now().Add(time.Duration(clampTTL(ttlHours)) * time.Hour).Unix()
+	}
+	var existing secretRow
+	err := a.store.db.QueryRow(`SELECT id,status FROM secrets WHERE name=?`, name).Scan(&existing.ID, &existing.Status)
+	if err == nil {
+		if existing.Status == "guardado" {
+			return secretRow{}, fmt.Errorf("ya existe un secreto guardado llamado %s", name)
+		}
+		_, err = a.store.db.Exec(`UPDATE secrets SET kind=?,description=?,expires=? WHERE id=?`,
+			kind, description, expires, existing.ID)
+		if err != nil {
+			return secretRow{}, err
+		}
+		return secretRow{ID: existing.ID, Name: name, Kind: kind, Description: description, Status: "pendiente", Expires: expires}, nil
+	}
+	res, err := a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created)
+		VALUES(?,?,?,'','','pendiente',?,?)`, name, kind, description, expires, time.Now().Unix())
+	if err != nil {
+		return secretRow{}, err
+	}
+	id, _ := res.LastInsertId()
+	return secretRow{ID: id, Name: name, Kind: kind, Description: description, Status: "pendiente", Expires: expires}, nil
+}
+
+// saveSecret cifra y guarda el valor. Con id>0 completa una solicitud
+// pendiente (el nombre puede venir editado); con id=0 crea directo.
+func (a *app) saveSecret(id int64, name, kind, description, value string) error {
+	a.purgeExpiredSecrets()
+	if !validSecretName(name) {
+		return fmt.Errorf("nombre invalido: usa letras, numeros y _ sin empezar por numero")
+	}
+	if kind != "temporal" && kind != "permanente" {
+		return fmt.Errorf("kind debe ser temporal o permanente")
+	}
+	if value == "" {
+		return fmt.Errorf("el valor es obligatorio")
+	}
+	key, err := a.secretKey(kind)
+	if err != nil {
+		return err
+	}
+	ct, nonce, err := encryptSecret(key, value)
+	if err != nil {
+		return err
+	}
+	expires := int64(0)
+	if kind == "temporal" {
+		expires = time.Now().Add(24 * time.Hour).Unix()
+		if id > 0 { // conserva la expiracion pedida en la solicitud
+			var old int64
+			if err := a.store.db.QueryRow(`SELECT expires FROM secrets WHERE id=? AND kind='temporal'`, id).Scan(&old); err == nil && old > time.Now().Unix() {
+				expires = old
+			}
+		}
+	}
+	if id > 0 {
+		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,ciphertext=?,nonce=?,status='guardado',expires=? WHERE id=?`,
+			name, kind, description, ct, nonce, expires, id)
+		if err != nil {
+			return fmt.Errorf("no se pudo guardar (nombre en uso?)")
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("la solicitud ya no existe")
+		}
+		return nil
+	}
+	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created)
+		VALUES(?,?,?,?,?,'guardado',?,?)
+		ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,description=excluded.description,
+		ciphertext=excluded.ciphertext,nonce=excluded.nonce,status='guardado',expires=excluded.expires`,
+		name, kind, description, ct, nonce, expires, time.Now().Unix())
+	return err
+}
+
+func (a *app) listSecrets() []secretRow {
+	a.purgeExpiredSecrets()
+	rows, err := a.store.db.Query(`SELECT id,name,kind,description,status,expires,created FROM secrets ORDER BY status DESC, id`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []secretRow{}
+	for rows.Next() {
+		var s secretRow
+		if err := rows.Scan(&s.ID, &s.Name, &s.Kind, &s.Description, &s.Status, &s.Expires, &s.Created); err == nil {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (a *app) deleteSecret(name string) bool {
+	res, err := a.store.db.Exec(`DELETE FROM secrets WHERE name=?`, name)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	return n > 0
+}
+
+// secretValue descifra para inyectar en exec. Nunca se devuelve al agente.
+func (a *app) secretValue(name string) (string, error) {
+	if !validSecretName(name) {
+		return "", fmt.Errorf("nombre de secreto invalido: %s", name)
+	}
+	var kind, status, ct, nonce string
+	var expires int64
+	err := a.store.db.QueryRow(`SELECT kind,status,ciphertext,nonce,expires FROM secrets WHERE name=?`, name).
+		Scan(&kind, &status, &ct, &nonce, &expires)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("secreto %s no existe; pidelo con secret_request", name)
+	}
+	if err != nil {
+		return "", err
+	}
+	if status != "guardado" {
+		return "", fmt.Errorf("secreto %s pendiente: el usuario aun no lo guarda en el panel /secrets", name)
+	}
+	if kind == "temporal" && expires > 0 && expires <= time.Now().Unix() {
+		a.deleteSecret(name)
+		return "", fmt.Errorf("secreto temporal %s expirado; pidelo de nuevo con secret_request", name)
+	}
+	key, err := a.secretKey(kind)
+	if err != nil {
+		return "", err
+	}
+	return decryptSecret(key, ct, nonce)
+}
+
+// --- Panel /secrets ---
+
+const iconLock = `<svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`
+
+func (a *app) secretsPage(w http.ResponseWriter, r *http.Request) {
+	a.renderSecrets(w, r, "", "")
+}
+
+func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMsg string) {
+	secrets := a.listSecrets()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	var b strings.Builder
+	b.WriteString(pageHead("Secretos") + a.nav(r) + `<main><h1>Secretos</h1>`)
+	if errMsg != "" {
+		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
+	}
+	if okMsg != "" {
+		b.WriteString(`<div class="ok">` + html.EscapeString(okMsg) + `</div>`)
+	}
+	a.secretsMu.Lock()
+	unlocked := len(a.permKey) > 0
+	a.secretsMu.Unlock()
+	if !unlocked {
+		b.WriteString(`<div class="err">Secretos permanentes bloqueados: cierra sesion y vuelve a iniciar sesion para desbloquearlos.</div>`)
+	}
+	csrf := `<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">`
+	for _, s := range secrets {
+		if s.Status != "pendiente" {
+			continue
+		}
+		exp := ""
+		if s.Expires > 0 {
+			exp = ` · expira ` + time.Unix(s.Expires, 0).Format("2006-01-02 15:04")
+		}
+		b.WriteString(`<div class="card"><h2>` + iconLock + ` Solicitud pendiente</h2>`)
+		if s.Description != "" {
+			b.WriteString(`<p class="muted">` + html.EscapeString(s.Description) + `</p>`)
+		}
+		b.WriteString(`<p class="muted">Tipo: ` + html.EscapeString(s.Kind) + exp + `</p>` +
+			`<form method="post" action="/secrets/` + strconv.FormatInt(s.ID, 10) + `/save">` + csrf +
+			`<input type="hidden" name="kind" value="` + html.EscapeString(s.Kind) + `">` +
+			`<input type="hidden" name="description" value="` + html.EscapeString(s.Description) + `">` +
+			`<label>Nombre de variable</label><input name="name" value="` + html.EscapeString(s.Name) + `" required>` +
+			`<label>Valor</label><input name="value" type="password" autocomplete="off" required>` +
+			`<button class="btn" type="submit">` + iconKey + `Guardar</button></form></div>`)
+	}
+	b.WriteString(`<div class="card"><h2>Nuevo secreto</h2>` +
+		`<form method="post" action="/secrets">` + csrf +
+		`<label>Nombre de variable</label><input name="name" placeholder="HF_TOKEN" required>` +
+		`<label>Tipo</label><select name="kind"><option value="temporal">Temporal (24 h)</option><option value="permanente">Permanente</option></select>` +
+		`<label>Valor</label><input name="value" type="password" autocomplete="off" required>` +
+		`<button class="btn" type="submit">` + iconPlus + `Crear</button></form></div>`)
+	saved := []secretRow{}
+	for _, s := range secrets {
+		if s.Status == "guardado" {
+			saved = append(saved, s)
+		}
+	}
+	if len(saved) > 0 {
+		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Expira</th><th></th></tr>`)
+		for _, s := range saved {
+			exp := "—"
+			if s.Expires > 0 {
+				exp = time.Unix(s.Expires, 0).Format("2006-01-02 15:04")
+			}
+			b.WriteString(`<tr><td><code>` + html.EscapeString(s.Name) + `</code></td><td>` + html.EscapeString(s.Kind) +
+				`</td><td>` + html.EscapeString(s.Status) + `</td><td>` + exp + `</td>` +
+				`<td style="text-align:right"><form method="post" action="/secrets/` + strconv.FormatInt(s.ID, 10) + `/delete" style="margin:0">` + csrf +
+				`<button class="btn danger" type="submit" title="Eliminar">` + iconTrash + `</button></form></td></tr>`)
+		}
+		b.WriteString(`</table></div>`)
+	}
+	b.WriteString(`</main></body></html>`)
+	_, _ = w.Write([]byte(b.String()))
+}
+
+func (a *app) saveSecretHandler(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	err := a.saveSecret(id, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"),
+		r.FormValue("description"), r.FormValue("value"))
+	if err != nil {
+		a.renderSecrets(w, r, err.Error(), "")
+		return
+	}
+	a.renderSecrets(w, r, "", "Secreto guardado.")
+}
+
+func (a *app) createSecretHandler(w http.ResponseWriter, r *http.Request) {
+	err := a.saveSecret(0, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"), "", r.FormValue("value"))
+	if err != nil {
+		a.renderSecrets(w, r, err.Error(), "")
+		return
+	}
+	a.renderSecrets(w, r, "", "Secreto guardado.")
+}
+
+func (a *app) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	_, _ = a.store.db.Exec(`DELETE FROM secrets WHERE id=?`, id)
+	http.Redirect(w, r, "/secrets", http.StatusSeeOther)
+}
+
+// --- MCP ---
+
+func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
+	var args struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Kind        string `json:"kind"`
+		TTLHours    int    `json:"ttl_hours"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || args.Name == "" {
+		return "name es obligatorio", true
+	}
+	if args.Kind == "" {
+		args.Kind = "temporal"
+	}
+	row, err := a.createSecretRequest(args.Name, args.Description, args.Kind, args.TTLHours)
+	if err != nil {
+		return err.Error(), true
+	}
+	out, _ := json.Marshal(map[string]any{
+		"id": row.ID, "name": row.Name, "kind": row.Kind,
+		"url_path": "/secrets", "estado": "pendiente", "expires": row.Expires,
+		"mensaje": "Pide al usuario que abra el panel de ThowiShell en /secrets, pegue el valor y guarde. No veras el valor; usalo con exec y env_secrets:[\"" + row.Name + "\"].",
+	})
+	return string(out), false
+}
+
+func (a *app) toolSecretList() (string, bool) {
+	out, _ := json.Marshal(a.listSecrets())
+	return string(out), false
+}
+
+func (a *app) toolSecretDelete(raw json.RawMessage) (string, bool) {
+	var args struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || args.Name == "" {
+		return "name es obligatorio", true
+	}
+	if !a.deleteSecret(args.Name) {
+		return "secreto no existe: " + args.Name, true
+	}
+	return "secreto eliminado: " + args.Name, false
+}

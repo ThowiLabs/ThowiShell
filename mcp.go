@@ -103,10 +103,11 @@ func toolDefs() []map[string]any {
 		return m
 	}
 	str := map[string]any{"type": "string"}
+	strList := map[string]any{"type": "array", "items": str}
 	num := map[string]any{"type": "integer"}
 	return []map[string]any{
-		{"name": "exec", "description": "Ejecuta un comando bash como root y devuelve salida y codigo de salida.",
-			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num}, "command")},
+		{"name": "exec", "description": "Ejecuta un comando bash como root y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (ej. curl -H \"Authorization: Bearer $HF_TOKEN\") y NUNCA los imprimas (nada de echo $HF_TOKEN ni env).",
+			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num, "env_secrets": strList}, "command")},
 		{"name": "read_file", "description": "Lee un archivo de texto.",
 			"inputSchema": obj(map[string]any{"path": str, "max_bytes": num}, "path")},
 		{"name": "write_file", "description": "Escribe un archivo de texto, creando directorios padre si faltan.",
@@ -117,6 +118,22 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"port": num, "name": str}, "port")},
 		{"name": "tunnel_list", "description": "Lista los tuneles Gradio con id, puerto, URL publica y estado.",
 			"inputSchema": obj(map[string]any{})},
+		{"name": "edit_file", "description": "Reemplaza old_text por new_text en un archivo; old_text debe aparecer exactamente una vez.",
+			"inputSchema": obj(map[string]any{"path": str, "old_text": str, "new_text": str}, "path", "old_text", "new_text")},
+		{"name": "grep", "description": "Busca una regex en un archivo o directorio (recursivo, salta .git y node_modules y binarios). Devuelve archivo:linea:texto.",
+			"inputSchema": obj(map[string]any{"pattern": str, "path": str, "max_results": num}, "pattern")},
+		{"name": "glob", "description": "Lista archivos que coinciden con un patron glob; ** cruza directorios (ej. **/*.go).",
+			"inputSchema": obj(map[string]any{"pattern": str, "path": str}, "pattern")},
+		{"name": "webfetch", "description": "GET a una URL http/https y devuelve el texto (HTML sin etiquetas). Tope 200 KB.",
+			"inputSchema": obj(map[string]any{"url": str, "max_bytes": num}, "url")},
+		{"name": "system_info", "description": "Hostname, SO/arquitectura, CPU, RAM, disco raiz y uptime.",
+			"inputSchema": obj(map[string]any{})},
+		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: crea una solicitud pendiente y el usuario pega el valor en el panel /secrets, donde puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado con su contrasena y se desbloquea al iniciar sesion. Despues usa el secreto con exec y env_secrets, nunca lo imprimas.",
+			"inputSchema": obj(map[string]any{"name": str, "description": str, "kind": str, "ttl_hours": num}, "name")},
+		{"name": "secret_list", "description": "Lista secretos y solicitudes pendientes: solo metadatos (nombre, tipo, estado, expiracion), nunca valores.",
+			"inputSchema": obj(map[string]any{})},
+		{"name": "secret_delete", "description": "Elimina un secreto o solicitud por nombre.",
+			"inputSchema": obj(map[string]any{"name": str}, "name")},
 		{"name": "tunnel_stop", "description": "Detiene un tunel Gradio por id. La fila se conserva y puede reactivarse desde el panel.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
 	}
@@ -146,15 +163,24 @@ func shellEnv() []string {
 func (a *app) callTool(name string, raw json.RawMessage) (string, bool) {
 	switch name {
 	case "exec":
-		var a struct {
-			Command string `json:"command"`
-			Cwd     string `json:"cwd"`
-			Timeout int    `json:"timeout_seconds"`
+		var args struct {
+			Command    string   `json:"command"`
+			Cwd        string   `json:"cwd"`
+			Timeout    int      `json:"timeout_seconds"`
+			EnvSecrets []string `json:"env_secrets"`
 		}
-		if err := json.Unmarshal(raw, &a); err != nil || strings.TrimSpace(a.Command) == "" {
+		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Command) == "" {
 			return "command es obligatorio", true
 		}
-		timeout := a.Timeout
+		env := shellEnv()
+		for _, name := range args.EnvSecrets {
+			value, err := a.secretValue(name)
+			if err != nil {
+				return err.Error(), true
+			}
+			env = append(env, name+"="+value)
+		}
+		timeout := args.Timeout
 		if timeout <= 0 {
 			timeout = 60
 		}
@@ -163,10 +189,10 @@ func (a *app) callTool(name string, raw json.RawMessage) (string, bool) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/bash", "-lc", a.Command)
-		cmd.Env = shellEnv()
-		if a.Cwd != "" {
-			cmd.Dir = a.Cwd
+		cmd := exec.CommandContext(ctx, "/bin/bash", "-lc", args.Command)
+		cmd.Env = env
+		if args.Cwd != "" {
+			cmd.Dir = args.Cwd
 		}
 		out, err := cmd.CombinedOutput()
 		text := capOutput(string(out))
@@ -248,6 +274,22 @@ func (a *app) callTool(name string, raw json.RawMessage) (string, bool) {
 			fmt.Fprintf(&b, "%s\t%s\t%d\n", kind, e.Name(), size)
 		}
 		return capOutput(b.String()), false
+	case "edit_file":
+		return toolEditFile(raw)
+	case "grep":
+		return toolGrep(raw)
+	case "glob":
+		return toolGlob(raw)
+	case "webfetch":
+		return toolWebfetch(raw)
+	case "system_info":
+		return toolSystemInfo()
+	case "secret_request":
+		return a.toolSecretRequest(raw)
+	case "secret_list":
+		return a.toolSecretList()
+	case "secret_delete":
+		return a.toolSecretDelete(raw)
 	case "tunnel_create":
 		var args struct {
 			Port int    `json:"port"`

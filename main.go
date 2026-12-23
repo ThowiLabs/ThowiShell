@@ -1,0 +1,261 @@
+// ThowiShell: terminal bash web + servidor MCP en un solo binario.
+// Pensado para contenedores y VMs: todo corre como root y quien se
+// autentica (login, token u OAuth) tiene permiso absoluto. Sin scopes
+// ni niveles; el unico scope nominal OAuth es "root".
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ThowiLabs/thowikit/design"
+	"github.com/ThowiLabs/thowikit/terminal"
+)
+
+type config struct {
+	User    string
+	Pass    string
+	Port    int
+	AppURL  string // opcional; vacio = derivar del request
+	DataDir string
+}
+
+func parseDotEnv(path string) map[string]string {
+	out := map[string]string{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' && v[len(v)-1] == '"' || v[0] == '\'' && v[len(v)-1] == '\'') {
+			v = v[1 : len(v)-1]
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out
+}
+
+// loadConfig aplica precedencia: argumentos > entorno > .env > defecto.
+// USER del entorno solo cuenta si PASS tambien viene del entorno o de
+// argumentos: USER ya existe en cualquier shell (root) y no debe pisar
+// el usuario definido en .env.
+func loadConfig(args []string) (config, error) {
+	fs := flag.NewFlagSet("thowishell", flag.ContinueOnError)
+	fUser := fs.String("user", "", "usuario admin (crea o actualiza al arrancar)")
+	fPass := fs.String("pass", "", "contrasena del admin")
+	fPort := fs.Int("port", 0, "puerto HTTP (defecto 8080)")
+	fAppURL := fs.String("app-url", "", "URL publica fija, opcional")
+	fData := fs.String("data-dir", "", "directorio de datos (defecto ./data)")
+	fEnv := fs.String("env", ".env", "ruta del archivo .env")
+	if err := fs.Parse(args); err != nil {
+		return config{}, err
+	}
+	dot := parseDotEnv(*fEnv)
+	pick := func(flagVal, envKey string) string {
+		if flagVal != "" {
+			return flagVal
+		}
+		if v, ok := os.LookupEnv(envKey); ok && v != "" {
+			return v
+		}
+		return dot[envKey]
+	}
+	cfg := config{Port: 8080, DataDir: "./data"}
+	cfg.Pass = pick(*fPass, "PASS")
+	switch {
+	case *fUser != "":
+		cfg.User = *fUser
+	case os.Getenv("PASS") != "" && os.Getenv("USER") != "":
+		cfg.User = os.Getenv("USER")
+	default:
+		cfg.User = dot["USER"]
+	}
+	if cfg.User == "" && cfg.Pass != "" {
+		cfg.User = "admin"
+	}
+	if p := pick("", "PORT"); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return config{}, fmt.Errorf("PORT invalido: %q", p)
+		}
+		cfg.Port = n
+	}
+	if *fPort != 0 {
+		cfg.Port = *fPort
+	}
+	cfg.AppURL = strings.TrimSuffix(pick(*fAppURL, "APP_URL"), "/")
+	if cfg.AppURL != "" {
+		u, err := url.Parse(cfg.AppURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return config{}, fmt.Errorf("APP_URL invalida: %q", cfg.AppURL)
+		}
+	}
+	if d := pick(*fData, "DATA_DIR"); d != "" {
+		cfg.DataDir = d
+	}
+	return cfg, nil
+}
+
+type app struct {
+	cfg   config
+	store *store
+	term  terminal.HTTP
+	limit *rateLimiter
+}
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatalf("thowishell: %v", err)
+	}
+}
+
+func run(args []string) error {
+	cfg, err := loadConfig(args)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return err
+	}
+	st, err := openStore(filepath.Join(cfg.DataDir, "thowishell.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if _, err := st.appKey(); err != nil { // se genera sola y se persiste
+		return err
+	}
+	if cfg.Pass != "" {
+		if err := st.upsertAdmin(cfg.User, cfg.Pass); err != nil {
+			return err
+		}
+		log.Printf("admin %q listo", cfg.User)
+	} else if !st.hasAdmin() {
+		return fmt.Errorf("sin admin: define USER y PASS en .env, entorno o argumentos")
+	}
+	home, _ := os.UserHomeDir()
+	a := &app{cfg: cfg, store: st, limit: newRateLimiter()}
+	a.term = terminal.HTTP{
+		Manager: terminal.New(terminal.Config{Shell: "/bin/bash", Cwd: home, MaxSessions: 8, IdleTimeout: 30 * time.Minute}),
+		Owner:   func(r *http.Request) string { return "admin" },
+	}
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Handler:           a.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shut)
+	}()
+	log.Printf("ThowiShell en http://0.0.0.0:%d (datos en %s)", cfg.Port, cfg.DataDir)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func (a *app) routes() http.Handler {
+	mux := http.NewServeMux()
+	// Panel
+	mux.HandleFunc("GET /login", a.loginPage)
+	mux.HandleFunc("POST /login", a.login)
+	mux.HandleFunc("POST /logout", a.requireAuth(a.logout))
+	mux.HandleFunc("GET /{$}", a.requireAuth(a.terminalPage))
+	mux.HandleFunc("GET /tokens", a.requireAuth(a.tokensPage))
+	mux.HandleFunc("POST /tokens", a.requireAuth(a.createToken))
+	mux.HandleFunc("POST /tokens/{id}/revoke", a.requireAuth(a.revokeToken))
+	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
+	// Terminal (auth + CSRF)
+	mux.HandleFunc("POST /terminal/sesiones", a.requireAuth(a.term.Create))
+	mux.HandleFunc("GET /terminal/sesiones/{id}/flujo", a.requireAuth(a.term.Stream))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/entrada", a.requireAuth(a.term.Input))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/tamano", a.requireAuth(a.term.Resize))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/cerrar", a.requireAuth(a.term.Close))
+	// Assets sin CDN
+	mux.HandleFunc("GET /assets/thowikit.css", asset(design.CSS(), "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /assets/xterm.css", asset(terminal.VendorCSS(), "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /assets/xterm.js", asset(terminal.VendorJS(), "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/addon-fit.js", asset(terminal.FitJS(), "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/terminal.js", asset(terminal.JS(), "text/javascript; charset=utf-8"))
+	// MCP + OAuth
+	mux.HandleFunc("POST /mcp", a.mcp)
+	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	})
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource", a.protectedResource)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", a.protectedResource)
+	mux.HandleFunc("GET /.well-known/oauth-authorization-server", a.authServerMetadata)
+	mux.HandleFunc("POST /oauth/register", a.oauthRegister)
+	mux.HandleFunc("GET /oauth/authorize", a.oauthAuthorizePage)
+	mux.HandleFunc("POST /oauth/authorize", a.oauthAuthorize)
+	mux.HandleFunc("POST /oauth/token", a.oauthToken)
+	return a.hostGuard(mux)
+}
+
+func asset(body []byte, ctype string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", ctype)
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(body)
+	}
+}
+
+// hostGuard: con APP_URL definida el Host debe coincidir; sin ella no
+// se valida nada (proxy o dominio no fijo).
+func (a *app) hostGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.cfg.AppURL != "" {
+			u, _ := url.Parse(a.cfg.AppURL)
+			if !strings.EqualFold(r.Host, u.Host) {
+				http.Error(w, "host no valido", http.StatusMisdirectedRequest)
+				return
+			}
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// origin devuelve el origen publico: APP_URL si esta definida, si no el
+// del request (respetando X-Forwarded-Proto tras un proxy).
+func (a *app) origin(r *http.Request) string {
+	if a.cfg.AppURL != "" {
+		return a.cfg.AppURL
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+func (a *app) secureCookie(r *http.Request) bool {
+	return strings.HasPrefix(a.origin(r), "https://")
+}

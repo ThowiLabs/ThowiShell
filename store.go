@@ -1,0 +1,219 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+	_ "modernc.org/sqlite"
+)
+
+type store struct{ db *sql.DB }
+
+const schema = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mcp_tokens (id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, last_used INTEGER);
+CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, name TEXT, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_codes (code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client_id TEXT NOT NULL, expires INTEGER NOT NULL);
+`
+
+func openStore(path string) (*store, error) {
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		return nil, err
+	}
+	return &store{db}, nil
+}
+
+func (s *store) Close() error { return s.db.Close() }
+
+func randToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func hashToken(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
+}
+
+// appKey se genera en el primer arranque y queda persistida en la DB.
+func (s *store) appKey() ([]byte, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key='app_key'`).Scan(&v)
+	if err == sql.ErrNoRows {
+		v = randToken(32)
+		if _, err := s.db.Exec(`INSERT INTO settings(key,value) VALUES('app_key',?)`, v); err != nil {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	return []byte(v), nil
+}
+
+// Argon2id con parametros OWASP (m=19 MiB, t=2, p=1), formato PHC simple.
+func hashPassword(pass string) string {
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	key := argon2.IDKey([]byte(pass), salt, 2, 19*1024, 1, 32)
+	return fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=1$%s$%s",
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(key))
+}
+
+func verifyPassword(pass, encoded string) bool {
+	parts := splitDollar(encoded)
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return false
+	}
+	var m, t uint32
+	var par uint8
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &par); err != nil {
+		return false
+	}
+	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
+	want, err2 := base64.RawStdEncoding.DecodeString(parts[5])
+	if err1 != nil || err2 != nil || len(want) == 0 {
+		return false
+	}
+	got := argon2.IDKey([]byte(pass), salt, t, m, par, uint32(len(want)))
+	return subtleEqual(got, want)
+}
+
+func splitDollar(s string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '$' {
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
+}
+
+func subtleEqual(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var diff byte
+	for i := range a {
+		diff |= a[i] ^ b[i]
+	}
+	return diff == 0
+}
+
+func (s *store) upsertAdmin(user, pass string) error {
+	_, err := s.db.Exec(`INSERT INTO users(username,pass_hash) VALUES(?,?)
+		ON CONFLICT(username) DO UPDATE SET pass_hash=excluded.pass_hash`, user, hashPassword(pass))
+	return err
+}
+
+func (s *store) hasAdmin() bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n > 0
+}
+
+func (s *store) checkLogin(user, pass string) (int64, bool) {
+	var id int64
+	var hash string
+	if err := s.db.QueryRow(`SELECT id,pass_hash FROM users WHERE username=?`, user).Scan(&id, &hash); err != nil {
+		// Verifica contra un hash falso para no filtrar si el usuario existe.
+		verifyPassword(pass, dummyHash)
+		return 0, false
+	}
+	if !verifyPassword(pass, hash) {
+		return 0, false
+	}
+	return id, true
+}
+
+var dummyHash = hashPassword("thowishell-dummy")
+
+func (s *store) createSession(userID int64) (string, error) {
+	tok := randToken(32)
+	_, err := s.db.Exec(`INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)`,
+		hashToken(tok), userID, time.Now().Add(7*24*time.Hour).Unix())
+	return tok, err
+}
+
+func (s *store) sessionUser(tok string) bool {
+	var exp int64
+	if err := s.db.QueryRow(`SELECT expires FROM sessions WHERE token_hash=?`, hashToken(tok)).Scan(&exp); err != nil {
+		return false
+	}
+	return time.Now().Unix() < exp
+}
+
+func (s *store) deleteSession(tok string) {
+	_, _ = s.db.Exec(`DELETE FROM sessions WHERE token_hash=?`, hashToken(tok))
+}
+
+type mcpToken struct {
+	ID       int64
+	Name     string
+	Created  int64
+	LastUsed sql.NullInt64
+}
+
+func (s *store) createMCPToken(name string) (string, error) {
+	tok := "ts_" + randToken(32)
+	_, err := s.db.Exec(`INSERT INTO mcp_tokens(name,token_hash,created) VALUES(?,?,?)`,
+		name, hashToken(tok), time.Now().Unix())
+	return tok, err
+}
+
+func (s *store) listMCPTokens() ([]mcpToken, error) {
+	rows, err := s.db.Query(`SELECT id,name,created,last_used FROM mcp_tokens ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []mcpToken
+	for rows.Next() {
+		var t mcpToken
+		if err := rows.Scan(&t.ID, &t.Name, &t.Created, &t.LastUsed); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) revokeMCPToken(id int64) {
+	_, _ = s.db.Exec(`DELETE FROM mcp_tokens WHERE id=?`, id)
+}
+
+// validBearer acepta tokens del panel y access tokens OAuth. Sin scopes:
+// cualquier token valido da permiso absoluto.
+func (s *store) validBearer(tok string) bool {
+	h := hashToken(tok)
+	res, err := s.db.Exec(`UPDATE mcp_tokens SET last_used=? WHERE token_hash=?`, time.Now().Unix(), h)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			return true
+		}
+	}
+	var exp int64
+	if err := s.db.QueryRow(`SELECT expires FROM oauth_tokens WHERE token_hash=? AND kind='access'`, h).Scan(&exp); err != nil {
+		return false
+	}
+	return time.Now().Unix() < exp
+}

@@ -294,7 +294,6 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /assets/xterm.css", asset(terminal.VendorCSS(), "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/xterm.js", asset(terminal.VendorJS(), "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /assets/addon-fit.js", asset(terminal.FitJS(), "text/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /assets/terminal.js", asset(terminalJS, "text/javascript; charset=utf-8"))
 	for name := range staticAssets {
 		mux.HandleFunc("GET /assets/"+name, serveStaticAsset(name))
 	}

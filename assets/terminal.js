@@ -182,7 +182,14 @@
         if (h.truncado && offset !== null && h.desde > offset) {
           term.writeln('\r\n\x1b[38;5;244m— salida omitida —\x1b[0m');
         }
-        if (offset === null || h.total < offset) offset = h.total;
+        /* El replay viene DESPUES del hola: el offset debe quedar en
+           el inicio del replay (h.desde), no en h.total. Si se adelanta
+           al total, el manejador de data descarta el replay por
+           duplicado y el prompt ya dibujado nunca se pinta (solo se ve
+           el cursor hasta dar Enter). */
+        if (offset === null || h.total < offset || h.desde > offset) {
+          offset = h.desde;
+        }
       });
       source.addEventListener('data', function (ev) {
         lastEvent = Date.now();

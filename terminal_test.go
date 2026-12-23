@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -116,5 +117,18 @@ func TestTerminalResumeYDedupe(t *testing.T) {
 	s.mu.Unlock()
 	if strings.Contains(buf, "\r\nDUPLICADO") {
 		t.Fatalf("la entrada duplicada se ejecuto: %q", buf)
+	}
+}
+
+// Regresion: el cliente no debe adelantar el offset a h.total al
+// recibir el hola, porque el replay llega despues y el manejador de
+// data lo descartaria como duplicado: el prompt ya dibujado no se
+// pintaba y solo se veia el cursor hasta dar Enter.
+func TestTerminalJSNoDescartaReplay(t *testing.T) {
+	if bytes.Contains(terminalJS, []byte("offset = h.total")) {
+		t.Fatal("terminal.js adelanta el offset a h.total y descarta el replay")
+	}
+	if !bytes.Contains(terminalJS, []byte("offset = h.desde")) {
+		t.Fatal("terminal.js no deja el offset en el inicio del replay")
 	}
 }

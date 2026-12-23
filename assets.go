@@ -65,6 +65,9 @@ func init() {
 	add("favicon-16.png", favicon16, "image/png")
 	add("favicon.ico", faviconICO, "image/x-icon")
 	add("site.webmanifest", siteManifest, "application/manifest+json")
+	// terminal.js con hash en la URL: sin esto el navegador cachea
+	// el JS un dia y un arreglo del cliente no llega al recargar.
+	add("terminal.js", terminalJS, "text/javascript; charset=utf-8")
 }
 
 // assetURL lleva ?v=<hash> para poder cachear un ano como immutable:

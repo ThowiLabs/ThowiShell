@@ -411,7 +411,7 @@ func (a *app) terminalPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(a.pageHeadClass(r, "Terminal", "term-page") + a.nav(r) +
 		`<main><div id="term"></div></main></div>` +
 		`<link rel="stylesheet" href="/assets/xterm.css">` +
-		`<script src="/assets/xterm.js"></script><script src="/assets/addon-fit.js"></script><script src="/assets/terminal.js"></script>` +
+		`<script src="/assets/xterm.js"></script><script src="/assets/addon-fit.js"></script><script src="` + assetURL("terminal.js") + `"></script>` +
 		`<script>window.__thowiTerm=ThowiTerminal.mount(document.getElementById('term'),{base:'/terminal',csrf:'` + a.csrfToken(r) + `'});if(window.__thowiPaintTheme)window.__thowiPaintTheme();</script>` +
 		`</body></html>`))
 }

@@ -648,8 +648,9 @@ func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, ok
 				`<td>` + strconv.FormatInt(d.Downloads, 10) + `</td>` +
 				`<td>` + html.EscapeString(d.Status) + `</td>` +
 				`<td style="text-align:right;white-space:nowrap">` + copyBtn +
-				`<form method="post" action="/downloads/revoke/` + strconv.FormatInt(d.ID, 10) + `" style="display:inline;margin:0">` + csrf +
-				`<button class="btn danger" type="submit" title="Revocar">` + iconTrash + `</button></form></td></tr>`)
+				confirmButton("/downloads/revoke/"+strconv.FormatInt(d.ID, 10),
+					"Revocar enlace", "Se revocara el enlace de \u00ab"+d.Name+"\u00bb y ya no se podra descargar.",
+					"Revocar", iconTrash, "danger") + `</td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
 	} else {

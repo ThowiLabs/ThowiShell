@@ -362,15 +362,20 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 				action, actionIcon, actionTitle = "start", iconPlay, "Activar"
 			}
 			id := strconv.FormatInt(t.ID, 10)
+			actionBtn := `<form method="post" action="/tunnels/` + id + `/` + action + `" style="display:inline;margin:0">` +
+				`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
+				`<button class="btn ghost" type="submit" title="` + actionTitle + `">` + actionIcon + `</button></form> `
+			if action == "stop" {
+				actionBtn = confirmButton("/tunnels/"+id+"/stop", "Detener tunel",
+					"Se detendra el tunel \u00ab"+t.Name+"\u00bb y su URL dejara de responder. Podras reactivarlo despues.",
+					"Detener", iconStop, "ghost") + " "
+			}
 			b.WriteString(`<tr><td>` + html.EscapeString(t.Name) + `</td><td>` + strconv.Itoa(t.Port) +
 				`</td><td>` + urlCell + `</td><td>` + html.EscapeString(status) + `</td>` +
-				`<td style="text-align:right;white-space:nowrap">` +
-				`<form method="post" action="/tunnels/` + id + `/` + action + `" style="display:inline;margin:0">` +
-				`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-				`<button class="btn ghost" type="submit" title="` + actionTitle + `">` + actionIcon + `</button></form> ` +
-				`<form method="post" action="/tunnels/` + id + `/delete" style="display:inline;margin:0">` +
-				`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-				`<button class="btn danger" type="submit" title="Eliminar">` + iconTrash + `</button></form></td></tr>`)
+				`<td style="text-align:right;white-space:nowrap">` + actionBtn +
+				confirmButton("/tunnels/"+id+"/delete", "Eliminar tunel",
+					"Se eliminara el tunel \u00ab"+t.Name+"\u00bb y su URL dejara de responder. No se puede recuperar.",
+					"Eliminar", iconTrash, "danger") + `</td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
 	} else {

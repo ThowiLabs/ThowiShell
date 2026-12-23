@@ -456,8 +456,9 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 			}
 			b.WriteString(`<tr><td><code>` + html.EscapeString(s.Name) + `</code></td><td>` + html.EscapeString(s.Kind) +
 				`</td><td>` + html.EscapeString(s.Status) + `</td><td>` + exp + `</td>` +
-				`<td style="text-align:right"><form method="post" action="/secrets/delete/` + strconv.FormatInt(s.ID, 10) + `" style="margin:0">` + csrf +
-				`<button class="btn danger" type="submit" title="Eliminar">` + iconTrash + `</button></form></td></tr>`)
+				`<td style="text-align:right">` + confirmButton("/secrets/delete/"+strconv.FormatInt(s.ID, 10),
+				"Eliminar secreto", "Se eliminara el secreto \u00ab"+s.Name+"\u00bb. No se puede recuperar.",
+				"Eliminar", iconTrash, "danger") + `</td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
 	} else if pending == 0 {

@@ -99,6 +99,8 @@ tbody tr:hover{background:var(--surface-container)}
 .dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
 .dialog h3{margin:0;font-size:21px;letter-spacing:-.3px}
 .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+.dialog.confirm{width:min(480px,100%)}
+.confirm-text{color:var(--on-surface-variant);font-size:14px;margin:0 0 18px;word-break:break-word}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
 @media(max-width:760px){:root{--side:270px}.sidebar{transform:translateX(-102%);box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:translateX(0)}body.sidebar-hidden .sidebar{transform:translateX(-102%)}.main,body.sidebar-hidden .main{margin-left:0}.topbar{height:64px}main{padding-top:24px}.sidebar-scrim.show{display:block;position:fixed;inset:0;background:#17131f66;backdrop-filter:blur(2px);z-index:19}table{display:block;overflow-x:auto}}
 @media(prefers-reduced-motion:reduce){*{transition-duration:.12s!important}}
@@ -161,6 +163,46 @@ func modalHTML(id, title string, open bool, body string) string {
 		body + `</div></div>`
 }
 
+// confirmJS: un solo dialogo Material reutilizable para acciones
+// destructivas. Cada boton lleva data-confirm-* con accion, titulo,
+// texto y etiqueta; el POST solo se envia al confirmar. Cerrar con X,
+// clic fuera o Escape lo maneja modalJS y no ejecuta nada. Nunca se
+// usa el confirm() del navegador.
+const confirmJS = `<script>(function(){
+var last=null;
+document.addEventListener('click',function(e){
+var b=e.target.closest?e.target.closest('[data-confirm-action]'):null;if(!b)return;
+last=b;var d=document.getElementById('confirm-dialog');if(!d)return;
+document.getElementById('confirm-title').textContent=b.getAttribute('data-confirm-title')||'Confirmar';
+document.getElementById('confirm-text').textContent=b.getAttribute('data-confirm-text')||'';
+document.getElementById('confirm-ok').textContent=b.getAttribute('data-confirm-label')||'Eliminar';
+document.getElementById('confirm-form').action=b.getAttribute('data-confirm-action');
+d.classList.add('open');document.getElementById('confirm-cancel').focus();});
+document.addEventListener('click',function(e){
+if(e.target.closest&&e.target.closest('[data-close-modal]')&&last)last.focus();});
+})();</script>`
+
+func confirmDialogHTML(csrf string) string {
+	return `<div class="backdrop" id="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text"><div class="dialog confirm">` +
+		`<div class="dialog-head"><h3 id="confirm-title">Confirmar</h3>` +
+		`<button class="icon-btn" type="button" data-close-modal aria-label="Cerrar">` + iconX + `</button></div>` +
+		`<p class="confirm-text" id="confirm-text"></p>` +
+		`<form method="post" id="confirm-form" style="margin:0">` +
+		`<input type="hidden" name="_csrf" value="` + csrf + `">` +
+		`<div class="dialog-actions"><button class="btn text" type="button" id="confirm-cancel" data-close-modal>Cancelar</button>` +
+		`<button class="btn danger" type="submit" id="confirm-ok">Eliminar</button></div></form></div></div>`
+}
+
+// confirmButton: boton que abre el dialogo de confirmacion en vez de
+// enviar el POST directo.
+func confirmButton(action, title, text, label, icon, class string) string {
+	return `<button class="btn ` + class + `" type="button" title="` + html.EscapeString(label) + `"` +
+		` data-confirm-action="` + html.EscapeString(action) + `"` +
+		` data-confirm-title="` + html.EscapeString(title) + `"` +
+		` data-confirm-text="` + html.EscapeString(text) + `"` +
+		` data-confirm-label="` + html.EscapeString(label) + `">` + icon + `</button>`
+}
+
 func pageHead(title string) string {
 	return `<!doctype html><html lang="es"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
@@ -203,7 +245,7 @@ func (a *app) nav(r *http.Request) string {
 		`<button class="icon-btn" id="menuToggle" type="button" aria-label="Menu">` + iconMenu + `</button>` +
 		`<div><div class="eyebrow">ThowiShell</div><div class="top-title">` + title + `</div></div></div>` +
 		`<div class="top-actions"><button class="icon-btn" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button></div></header>` +
-		themeJS + modalJS
+		themeJS + modalJS + confirmDialogHTML(a.csrfToken(r)) + confirmJS
 }
 
 // publicHead: marca + toggle de tema para paginas sin sesion.
@@ -268,9 +310,9 @@ func (a *app) renderTokens(w http.ResponseWriter, r *http.Request, fresh string)
 			}
 			b.WriteString(`<tr><td>` + html.EscapeString(t.Name) + `</td><td>` +
 				time.Unix(t.Created, 0).Format("2006-01-02 15:04") + `</td><td>` + used + `</td>` +
-				`<td style="text-align:right"><form method="post" action="/tokens/` + strconv.FormatInt(t.ID, 10) + `/revoke" style="margin:0">` +
-				`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-				`<button class="btn danger" type="submit" title="Revocar">` + iconTrash + `</button></form></td></tr>`)
+				`<td style="text-align:right">` + confirmButton("/tokens/"+strconv.FormatInt(t.ID, 10)+"/revoke",
+				"Revocar token", "Se revocara el token \u00ab"+t.Name+"\u00bb y dejara de funcionar. No se puede recuperar.",
+				"Revocar", iconTrash, "danger") + `</td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
 	} else {

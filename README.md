@@ -188,3 +188,4 @@ go test ./...
 ## Diseno
 
 Interfaz Material 3 claro/oscuro (sidebar, tarjetas, botones pill), tema persistido en el navegador.
+Reglas completas para mantener el diseno: [DESIGN.md](DESIGN.md).

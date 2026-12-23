@@ -1,0 +1,190 @@
+# Diseño de ThowiShell
+
+Reglas para mantener el diseño y el estilo persistentes en todo el sitio.
+Toda página nueva o cambio visual debe cumplirlas; si algo no encaja,
+se ajusta este documento antes de inventar una variante.
+
+## Base
+
+- La referencia visual es el kit **Material Studio** (Material 3),
+  guardado en `/workdir/material-ui-kit.html`. De ahí salen tokens,
+  sidebar, tarjetas, botones, inputs y diálogos.
+- El diseño se aplica a **todo** el sitio: panel (terminal, tokens,
+  túneles, secretos, descargas, conectar), login, páginas públicas sin
+  sesión (llenar secreto, subir archivo, pregunta, descarga) y la
+  pantalla de autorizar OAuth. Ninguna página queda con estilo viejo.
+- Sin frameworks, sin CDN, sin fuentes ni iconos externos: todo el
+  CSS/JS va embebido en el binario.
+- El estado anterior al rediseño quedó en el tag
+  `respaldo-antes-material`, por si hay que volver atrás.
+
+## Tokens de color
+
+Solo se usan los tokens del kit, definidos una vez en `pageCSS`
+(`ui.go`) como variables CSS. No se inventan colores sueltos en
+páginas o componentes; si falta un color, se agrega como token para
+claro y oscuro.
+
+| Token | Claro | Oscuro | Uso |
+| --- | --- | --- | --- |
+| `--primary` | `#6750a4` | `#d0bcff` | Acción principal, enlaces, foco |
+| `--on-primary` | `#fff` | `#381e72` | Texto sobre primario |
+| `--primary-container` | `#eaddff` | `#4f378b` | Fondos suaves de acento |
+| `--on-primary-container` | `#21005d` | `#eaddff` | Texto sobre contenedor primario |
+| `--secondary-container` | `#e8def8` | `#4a4458` | Nav activa, botón ghost |
+| `--on-secondary-container` | `#1d192b` | `#e8def8` | Texto sobre secundario |
+| `--tertiary-container` | `#ffd8e4` | `#633b48` | Acentos terciarios |
+| `--surface` | `#fdf7ff` | `#141218` | Fondo general |
+| `--surface-container-low` | `#f7f1fa` | `#1d1a22` | Sidebar, tarjetas |
+| `--surface-container` | `#f1ecf4` | `#211f26` | Diálogos, bloques de código |
+| `--surface-container-high` | `#ece6f0` | `#2b2930` | Inputs, hover |
+| `--surface-container-highest` | `#e6e0e9` | `#36343b` | Hover de inputs |
+| `--on-surface` | `#1d1b20` | `#e6e0e9` | Texto principal |
+| `--on-surface-variant` | `#49454f` | `#cac4d0` | Texto secundario |
+| `--outline` | `#79747e` | `#938f99` | Bordes fuertes, línea de input |
+| `--outline-variant` | `#cac4d0` | `#49454f` | Bordes suaves, separadores |
+| `--danger` / `--danger-bg` | `#ba1a1a` / `#ffdad6` | `#ffb4ab` / `#601410` | Eliminar, errores |
+| `--success` / `--success-bg` | `#386a20` / `#d7f5c1` | `#a5d68c` / `#203719` | Avisos de éxito |
+
+- Radios: `--radius: 18px` en tarjetas, `--radius-sm: 12px` en
+  bloques pequeños, 28px en diálogos, 100px (pill) en botones y nav.
+- Sombra única `--shadow`, suave. Nada de sombras duras por componente.
+- Tipografía del sistema: `Inter, Roboto, "Segoe UI", system-ui`,
+  base 14px/1.5. Código en monoespaciada del sistema.
+
+## Tema claro / oscuro
+
+- Toggle de tema visible en la topbar del panel y en las páginas
+  públicas.
+- La elección persiste en `localStorage` (`thowishell-theme`).
+- Sin elección guardada, manda `prefers-color-scheme` del sistema.
+- Un script inline en el `<head>` fija el tema **antes de pintar**,
+  para que no parpadee al cargar.
+- Todo componente nuevo debe verse bien en ambos temas; si usa tokens,
+  sale solo. Probar claro y oscuro antes de dar por bueno.
+
+## Layout
+
+- Sidebar fija de **252px** (`--side`) con marca, navegación por
+  secciones y «Salir» al fondo. La sección activa va resaltada con
+  `--secondary-container`.
+- Topbar fija con botón de menú, título de la sección y toggle de tema.
+- En escritorio el menú colapsa la sidebar; en móvil (≤760px) la
+  sidebar es overlay con scrim que cierra al tocar fuera.
+- Contenido a todo el ancho útil (`main` con padding lateral fluido);
+  la terminal usa el ancho completo.
+- Encabezado de página: título a la izquierda y acción principal
+  (crear) a la derecha, en la misma línea (`.page-head`).
+
+## Minimalismo
+
+- Sin textos explicativos ni párrafos de relleno. Quedan títulos
+  cortos, datos y etiquetas.
+- Priorizar botones con icono; el icono lleva `title` (tooltip) y
+  `aria-label` cuando no hay texto visible.
+- Las etiquetas dicen la acción real y corta: «Crear token»,
+  «Detener», «Revocar». Nada de «Aplicar» genérico ni botones
+  inventados que roben espacio.
+- Nada de páginas o secciones de plantilla sin uso.
+
+## Formularios: crear solo desde botón + modal
+
+- **Nunca** se muestra un formulario de crear algo desplegado en la
+  página. La página muestra la lista y un solo botón de crear.
+- Al dar clic, el formulario sale en **modal a todo el ancho de
+  contenido** (patrón `.backdrop` / `.dialog` del kit).
+- El modal cierra con la X, clic fuera y Escape; al abrir, el foco va
+  al primer campo.
+- Si el envío falla por validación, la página vuelve con el error
+  visible y el modal **reabierto con los valores conservados** (menos
+  valores sensibles, como el de un secreto).
+- Excepción: las páginas públicas sin sesión (llenar secreto, subir
+  archivo, responder pregunta) muestran su formulario directo, porque
+  ahí el formulario es la página.
+
+## Confirmación de acciones destructivas
+
+- Eliminar, revocar o detener algo pide confirmación con una
+  **ventana de diálogo Material** (mismo `.backdrop` / `.dialog`),
+  nunca el `confirm()` del navegador.
+- El diálogo lleva título corto («Eliminar secreto»), una línea que
+  nombra el elemento («Se eliminara el secreto «HF_TOKEN». No se
+  puede recuperar.») y botones **Cancelar** / acción en `danger`
+  («Eliminar», «Revocar», «Detener»).
+- Cierra con X, clic fuera y Escape sin ejecutar nada. El POST solo se
+  envía al confirmar, con el mismo endpoint y CSRF de siempre.
+- Se usa el mecanismo reutilizable ya existente: un solo diálogo
+  genérico en el layout (`confirmDialogHTML`) alimentado por
+  `data-confirm-action`, `data-confirm-title`, `data-confirm-text` y
+  `data-confirm-label` vía el helper `confirmButton`. No crear un
+  diálogo por fila ni por página.
+- Aplica a: revocar token, detener y eliminar túnel, eliminar
+  secreto, revocar enlace de descarga, y cualquier acción
+  destructiva o irreversible nueva.
+
+## Botones e iconos
+
+- Botones pill, altura normal (40px), texto en **una sola línea**
+  (`white-space: nowrap`); nunca texto partido ni botones altos.
+- Variantes: primario (acción principal), `ghost` (secundaria),
+  `text` (cancelar), `danger` (destructiva, fondo `--danger-bg`).
+- Iconos SVG de trazo, **siempre con tamaño**: 20px en nav, títulos
+  y botones de icono; 18px dentro de `.btn`. Un SVG sin tamaño se
+  vuelve gigante: es un bug, no un detalle.
+- Los iconos se definen una vez como constantes y se reutilizan.
+
+## Inputs y formularios
+
+- Inputs Material a **todo el ancho** del contenedor: fondo
+  `--surface-container-high`, línea inferior `--outline`, foco con
+  borde `--primary` de 2px.
+- Etiqueta corta encima de cada campo, sin textos de ayuda largos.
+- Formularios y modales a todo el ancho de contenido; en móvil, el
+  modal ocupa casi toda la pantalla con margen de 18px.
+- Botones de acción del formulario abajo a la derecha:
+  Cancelar (`text`) + acción principal.
+
+## Tarjetas, tablas y estados
+
+- Listas en tarjeta (`.card`) con tabla: encabezados pequeños en
+  mayúsculas, filas separadas por `--outline-variant`, hover suave.
+- Acciones de fila a la derecha, botones de icono con tooltip.
+- Estado vacío mínimo: una tarjeta con «Sin tokens todavia.» y
+  equivalentes. Sin ilustraciones ni textos largos.
+- Errores en alerta `--danger-bg` / `--danger`; éxitos en
+  `--success-bg` / `--success`. El mensaje dice qué pasó, corto.
+
+## Terminal
+
+- xterm a todo el ancho y alto útil, dentro del layout común.
+- **Sin scrollbar visible** (la rueda y el teclado siguen
+  funcionando).
+- Colores de la terminal teñidos según el tema claro/oscuro activo,
+  y cambian al alternar el tema sin recargar.
+
+## Accesibilidad básica
+
+- Foco visible en botones e inputs (`:focus-visible` con anillo
+  `--primary`).
+- Escape cierra cualquier diálogo; el foco entra al modal al abrir y
+  vuelve al botón que lo abrió al cerrar.
+- Contraste: usar las parejas de tokens tal cual (texto `on-*` sobre
+  su contenedor), no mezclar colores a ojo.
+- Botones solo-icono siempre con `title` y `aria-label`.
+- Respetar `prefers-reduced-motion` en transiciones.
+
+## Checklist para una página nueva
+
+1. Usar el layout común (`pageHead` + `nav` en el panel,
+   `publicHead` en páginas sin sesión). Nada de HTML suelto con
+   estilo propio.
+2. Solo tokens de color; cero colores inventados.
+3. Título corto + botón de crear a la derecha si crea algo.
+4. Crear = botón + modal a todo el ancho; error reabre el modal.
+5. Eliminar/revocar/detener = `confirmButton` con el diálogo
+   Material genérico. Nunca `confirm()`.
+6. Iconos con tamaño (20px / 18px en `.btn`), botones en una línea.
+7. Estado vacío mínimo y alertas del kit.
+8. Probar en claro y oscuro, en escritorio y móvil, y mirar el
+   render real antes de darlo por bueno: assets, iconos y diálogos
+   incluidos.

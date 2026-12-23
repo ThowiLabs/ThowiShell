@@ -399,6 +399,17 @@ claro y oscuro.
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
 
 
+## Guardián
+
+- Aviso solo si hay alerta real (disco/RAM/CPU sostenida sobre su
+  umbral, ver README): banner sobre las tarjetas del Dashboard,
+  icono de alerta + «Guardián» + una línea por recurso. Aviso en
+  `--tertiary-container`/`--on-tertiary-container`, crítico en
+  `--danger-bg`/`--danger`. Sin alertas, el banner no existe
+  visible (`hidden` y vacío): cero ruido.
+- El mismo aviso va en todas las salidas MCP como bloque de texto
+  `[GUARDIAN AVISO|CRITICO] …` y campo `guardian`.
+
 ## Taste
 
 - Pagina **Taste** en el sidebar: preferencias globales en tabla

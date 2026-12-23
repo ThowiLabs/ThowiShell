@@ -296,6 +296,17 @@ Windows usa `GetSystemTimes`, `GlobalMemoryStatusEx`,
 `system_info` y `gpu_info` devuelven lo mismo: nucleos efectivos y
 todas las GPU detectadas.
 
+**Guardián de recursos**: si el disco pasa el umbral
+(`GUARDIAN_DISK_PCT`, defecto 85%; aviso fuerte en
+`GUARDIAN_DISK_CRITICAL_PCT`, 95%), la RAM pasa `GUARDIAN_RAM_PCT`
+(95%) o la CPU se sostiene sobre `GUARDIAN_CPU_PCT` (95% durante
+~1 min), el aviso viaja en **todas** las salidas MCP (bloque
+`[GUARDIAN …]` al final del resultado y campo `guardian`, también
+en `initialize`/`tools/list`/`ping`) recomendando liberar espacio,
+y se ve como banner en el Dashboard. Cuando todo está bien no dice
+nada. `0` desactiva cada chequeo; el chequeo se cachea 15 s y usa
+las muestras del Dashboard, sin muestreo extra.
+
 La tarjeta de red trae un **Speedtest** con dos modos: **Mi enlace**
 mide entre tu navegador y ThowiShell (LAN o tunel) y **Internet**
 mide la salida a internet de la instancia contra Cloudflare

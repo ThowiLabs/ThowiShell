@@ -66,12 +66,20 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "thowishell", "version": version},
-			"instructions":    "TASTE OBLIGATORIO: antes de tu primera edicion en un proyecto llama taste_get con su ruta y aplica esas preferencias; si el usuario corrige tu estilo, guardalo con taste_learn.",
+			"instructions":    a.mcpInstructions(),
 		})
 	case "ping":
-		rpcResult(w, req.ID, map[string]any{})
+		res := map[string]any{}
+		if alerts := a.guardianAlerts(); len(alerts) > 0 {
+			res["guardian"] = alerts
+		}
+		rpcResult(w, req.ID, res)
 	case "tools/list":
-		rpcResult(w, req.ID, map[string]any{"tools": toolDefs()})
+		res := map[string]any{"tools": toolDefs()}
+		if alerts := a.guardianAlerts(); len(alerts) > 0 {
+			res["guardian"] = alerts
+		}
+		rpcResult(w, req.ID, res)
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -82,10 +90,11 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		content, isErr := a.callToolAs(p.Name, p.Arguments, a.store.bearerIdentity(tok))
-		rpcResult(w, req.ID, map[string]any{
-			"content": content,
-			"isError": isErr,
-		})
+		res := map[string]any{"content": content, "isError": isErr}
+		if alerts := a.guardianAlerts(); len(alerts) > 0 {
+			res["guardian"] = alerts
+		}
+		rpcResult(w, req.ID, res)
 	default:
 		rpcError(w, req.ID, -32601, "method not found: "+req.Method)
 	}
@@ -186,7 +195,27 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 	return a.callToolAs(name, raw, "")
 }
 
+// mcpInstructions: taste obligatorio y, si el guardian avisa, el
+// aviso por delante para que el agente lo vea desde el inicio.
+func (a *app) mcpInstructions() string {
+	base := "TASTE OBLIGATORIO: antes de tu primera edicion en un proyecto llama taste_get con su ruta y aplica esas preferencias; si el usuario corrige tu estilo, guardalo con taste_learn."
+	if alerts := a.guardianAlerts(); len(alerts) > 0 {
+		return guardianText(alerts) + "\n" + base
+	}
+	return base
+}
+
+// callToolAs anade el aviso del guardian al final de TODA salida de
+// herramienta cuando un recurso pasa su umbral; sin avisos, nada.
 func (a *app) callToolAs(name string, raw json.RawMessage, origin string) ([]map[string]any, bool) {
+	content, isErr := a.callToolInner(name, raw, origin)
+	if alerts := a.guardianAlerts(); len(alerts) > 0 {
+		content = append(content, textBlock(guardianText(alerts))...)
+	}
+	return content, isErr
+}
+
+func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]map[string]any, bool) {
 	text := func(t string, isErr bool) ([]map[string]any, bool) { return textBlock(t), isErr }
 	switch name {
 	case "shell":

@@ -49,6 +49,11 @@ type config struct {
 	Shell           string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
 	TrustProxy      string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
 	TerminalTTLDays int    // TERMINAL_TTL_DAYS: dias sin cliente ni actividad (defecto 7, 0=nunca)
+	// Guardian de recursos (0 = chequeo desactivado).
+	GuardianDiskPct         float64 // GUARDIAN_DISK_PCT (defecto 85)
+	GuardianDiskCriticalPct float64 // GUARDIAN_DISK_CRITICAL_PCT (defecto 95)
+	GuardianRAMPct          float64 // GUARDIAN_RAM_PCT (defecto 95)
+	GuardianCPUPct          float64 // GUARDIAN_CPU_PCT sostenida (defecto 95)
 }
 
 // exeDir es la carpeta del binario: ahi se busca el .env y ahi vive
@@ -125,7 +130,8 @@ func loadConfig(args []string) (config, error) {
 		}
 		return dot[envKey]
 	}
-	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion, TerminalTTLDays: 7}
+	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion, TerminalTTLDays: 7,
+		GuardianDiskPct: 85, GuardianDiskCriticalPct: 95, GuardianRAMPct: 95, GuardianCPUPct: 95}
 	cfg.Pass = pick(*fPass, "PASS")
 	switch {
 	case *fUser != "":
@@ -170,6 +176,27 @@ func loadConfig(args []string) (config, error) {
 	if *fTermTTL >= 0 {
 		cfg.TerminalTTLDays = *fTermTTL
 	}
+	for _, g := range []struct {
+		key string
+		dst *float64
+	}{
+		{"GUARDIAN_DISK_PCT", &cfg.GuardianDiskPct},
+		{"GUARDIAN_DISK_CRITICAL_PCT", &cfg.GuardianDiskCriticalPct},
+		{"GUARDIAN_RAM_PCT", &cfg.GuardianRAMPct},
+		{"GUARDIAN_CPU_PCT", &cfg.GuardianCPUPct},
+	} {
+		if v := pick("", g.key); v != "" {
+			n, err := strconv.ParseFloat(v, 64)
+			if err != nil || n < 0 || n > 100 {
+				return config{}, fmt.Errorf("%s invalido: %q (0-100, 0 desactiva)", g.key, v)
+			}
+			*g.dst = n
+		}
+	}
+	if cfg.GuardianDiskPct > 0 && cfg.GuardianDiskCriticalPct > 0 &&
+		cfg.GuardianDiskCriticalPct < cfg.GuardianDiskPct {
+		return config{}, fmt.Errorf("GUARDIAN_DISK_CRITICAL_PCT debe ser >= GUARDIAN_DISK_PCT")
+	}
 	if cfg.TrustProxy == "" {
 		cfg.TrustProxy = "auto"
 	}
@@ -195,6 +222,10 @@ type app struct {
 	// Tuneles propios en vias de detencion: no reutilizarlos.
 	removingMu sync.Mutex
 	removing   map[int64]bool
+	// Cache del guardian (guardian.go).
+	guardianMu    sync.Mutex
+	guardianCache []guardianAlert
+	guardianAt    time.Time
 }
 
 func main() {

@@ -36,8 +36,14 @@ d.innerHTML='<div class="metric-head"><span id="m-'+id+'-name">GPU</span>'+
 '<div class="muted" id="d-'+id+'"></div>';
 document.getElementById('gpu-cards').appendChild(d);gpuCards[id]=d;}
 return id;}
+function guardian(alerts){var el=document.getElementById('guardian-alert');if(!el)return;
+if(!alerts||!alerts.length){el.hidden=true;el.innerHTML='';return;}
+var crit=alerts.some(function(a){return a.nivel==='critico'});
+el.className='guardian-alert'+(crit?' critico':'');el.hidden=false;
+var msgs=alerts.map(function(a){var s=document.createElement('span');s.textContent=a.mensaje;return s.innerHTML;});
+el.innerHTML='<svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 10v4M12 17.5v.5"/></svg><div><strong>Guardián</strong><span>'+msgs.join('<br>')+'</span></div>';}
 function tick(){fetch('/dashboard.json').then(function(r){return r.json()}).then(function(d){
-totales(d.totales);
+totales(d.totales);guardian(d.guardian);
 var ms=d.muestras;if(!ms||!ms.length)return;var last=ms[ms.length-1];
 document.getElementById('m-cpu').textContent=last.cpu_pct.toFixed(1)+'%';
 document.getElementById('d-cpu').textContent=cores(d.cpu_nucleos)+' nucleos'+

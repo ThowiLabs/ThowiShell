@@ -276,11 +276,16 @@ func (a *app) dashboardJSON(w http.ResponseWriter, r *http.Request) {
 	if len(muestras) > 0 && muestras[len(muestras)-1].Cores > 0 {
 		cores = muestras[len(muestras)-1].Cores
 	}
+	guardian := a.guardianAlerts()
+	if guardian == nil {
+		guardian = []guardianAlert{}
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"cpu_nucleos":      cores,
 		"cpu_nucleos_host": runtime.NumCPU(),
 		"muestras":         muestras,
 		"totales":          a.dashboardTotals(),
+		"guardian":         guardian,
 	})
 }
 
@@ -289,6 +294,7 @@ func (a *app) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString(a.pageHead(r, "Dashboard") + a.nav(r) + `<main>` +
 		`<div class="page-head"><h1>Dashboard</h1><span class="muted" id="m-uptime"></span></div>` +
+		guardianBannerHTML(a.guardianAlerts()) +
 		`<div class="metrics-grid">`)
 	card := func(id, label string) {
 		b.WriteString(`<div class="card metric"><div class="metric-head"><span>` + label + `</span>` +

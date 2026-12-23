@@ -342,3 +342,11 @@ body.login-page{background:radial-gradient(900px 520px at 50% -10%,var(--primary
 .term-grupo.arrastrando-divisor .term-pane{pointer-events:none}
 .term-grupo.arrastrando-divisor .term-divisor{z-index:25}
 .term-grupo.arrastrando-divisor .term-divisor::after{background:var(--primary)}
+
+/* Guardian de recursos: aviso del Dashboard, solo si hay alerta. */
+.guardian-alert{display:flex;gap:14px;align-items:flex-start;background:var(--tertiary-container);color:var(--on-tertiary-container);border-radius:var(--radius);padding:16px 20px;margin-bottom:16px;box-shadow:var(--shadow)}
+.guardian-alert[hidden]{display:none}
+.guardian-alert svg{width:26px;height:26px;flex:none;margin-top:2px}
+.guardian-alert strong{display:block;font-size:15px}
+.guardian-alert span{font-size:13px}
+.guardian-alert.critico{background:var(--danger-bg);color:var(--danger)}

@@ -53,7 +53,8 @@ func testApp(t *testing.T) (*app, *httptest.Server) {
 	if err := st.upsertAdmin("admin", "secreto"); err != nil {
 		t.Fatal(err)
 	}
-	a := &app{cfg: config{Port: 8080}, store: st, limit: newRateLimiter()}
+	auto, _ := parseProxyTrust("auto")
+	a := &app{cfg: config{Port: 8080, TrustProxy: "auto"}, store: st, limit: newLoginLimiter(st, auto)}
 	a.term = newTermManager(t.TempDir(), "")
 	srv := httptest.NewServer(a.routes())
 	t.Cleanup(srv.Close)
@@ -113,8 +114,8 @@ func TestMCPConToken(t *testing.T) {
 	}
 	out := mcpCall(t, srv, tok, "tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 24 {
-		t.Fatalf("esperaba 24 herramientas: %v", out)
+	if len(tools) != 25 {
+		t.Fatalf("esperaba 25 herramientas: %v", out)
 	}
 	out = mcpCall(t, srv, tok, "tools/call", map[string]any{
 		"name": "shell", "arguments": map[string]any{"command": "echo hola-thowishell"}})

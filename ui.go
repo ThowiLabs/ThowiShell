@@ -216,6 +216,7 @@ document.getElementById('confirm-title').textContent=b.getAttribute('data-confir
 document.getElementById('confirm-text').textContent=b.getAttribute('data-confirm-text')||'';
 document.getElementById('confirm-ok').textContent=b.getAttribute('data-confirm-label')||'Eliminar';
 document.getElementById('confirm-form').action=b.getAttribute('data-confirm-action');
+document.getElementById('confirm-ok').className='btn '+(b.getAttribute('data-confirm-class')||'danger');
 d.classList.add('open');document.getElementById('confirm-cancel').focus();});
 document.addEventListener('click',function(e){
 if(e.target.closest&&e.target.closest('[data-close-modal]')&&last)last.focus();});
@@ -356,9 +357,10 @@ func (a *app) nav(r *http.Request) string {
 	}
 	return `<aside class="sidebar" id="sidebar">` + brandSized(120) +
 		`<div class="nav-label">Panel</div><nav class="nav">` + links.String() + `</nav>` +
-		`<div class="side-bottom"><nav class="nav"><form method="post" action="/logout" style="margin:0">` +
-		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-		`<button type="submit">` + iconLogout + `Salir</button></form></nav></div><div class="sidebar-resize" id="sidebarResize" role="separator" aria-orientation="vertical" aria-label="Redimensionar barra lateral" aria-valuemin="200" aria-valuemax="420" aria-valuenow="252" tabindex="0" title="Arrastra para redimensionar"></div></aside>` +
+		`<div class="side-bottom"><nav class="nav">` +
+		`<button type="button" data-confirm-action="/logout" data-confirm-title="Cerrar sesion"` +
+		` data-confirm-text="Se cerrara tu sesion en este navegador." data-confirm-label="Cerrar sesion"` +
+		` data-confirm-class="">` + iconLogout + `Salir</button></nav></div><div class="sidebar-resize" id="sidebarResize" role="separator" aria-orientation="vertical" aria-label="Redimensionar barra lateral" aria-valuemin="200" aria-valuemax="420" aria-valuenow="252" tabindex="0" title="Arrastra para redimensionar"></div></aside>` +
 		`<div class="sidebar-scrim" id="sidebarScrim"></div><div class="main">` +
 		`<header class="topbar"><div class="top-left">` +
 		`<button class="icon-btn" id="menuToggle" type="button" aria-label="Menu">` + iconMenu + `</button>` +

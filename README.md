@@ -107,15 +107,30 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dist/thowishell.exe .
 Tras un proxy inverso con TLS, define `APP_URL=https://tu-dominio` si el
 dominio es fijo; si no, déjala sin definir.
 
+`TRUST_PROXY` controla de quién se aceptan las cabeceras de proxy
+(`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP`) para
+saber la IP real del cliente en el rate limit del login:
+
+- `auto` (defecto): solo si la conexión viene de loopback o red privada
+  (túnel Gradio, Caddy/nginx en la misma máquina o LAN, contenedor). Una
+  conexión directa desde una IP pública no puede falsificar su IP.
+- `siempre`: confiar siempre; solo si el puerto no es alcanzable sin
+  pasar por el proxy.
+- `nunca`: ignorar cabeceras y usar siempre la IP de la conexión.
+- Lista de IP/CIDR separados por comas (`TRUST_PROXY=203.0.113.0/24`):
+  solo esos proxies son confiables.
+
+También se puede pasar como argumento: `-trust-proxy auto`.
+
 ## Conectar un agente MCP
 
 Endpoint: `https://tu-dominio/mcp` (Streamable HTTP). Dos vías:
 OAuth 2.1 con registro dinámico y PKCE, o token Bearer creado en la
 pestaña **Tokens** del panel (guardado como hash, revocable).
 
-Herramientas (24): `list`, `read`, `write`, `edit`, `apply_patch`,
+Herramientas (25): `list`, `read`, `write`, `edit`, `apply_patch`,
 `glob`, `grep`, `shell`, `webfetch`, `share_file`, `request_upload`,
-`question`, `question_result`, `gpu_info`, `system_info`,
+`question`, `question_result`, `gpu_info`, `system_info`, `elevated_info`,
 `tunnel_create`, `tunnel_list`, `tunnel_stop`,
 `secret_request`, `secret_list`, `secret_delete`,
 `download_create`, `download_list`, `download_revoke`. Todo como root.
@@ -231,10 +246,40 @@ Secretos (incluidas las solicitudes pendientes) y Descargas. Las
 paginas publicas sin login (llenar secreto, subir archivo, pregunta)
 muestran su formulario directo, porque ahi el formulario es la pagina.
 
+## Permisos elevados
+
+La herramienta `shell` acepta `elevated: true` para ejecutar con
+permisos elevados según el acceso real del usuario; sin ese parámetro
+nunca eleva. `elevated_info` (y `system_info`) reportan antes si se
+puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
+`sudo_disponible`, `sudo_sin_password`, `es_admin_windows`.
+
+- **Linux**: si el proceso ya es root, directo. Si no, `sudo -n`
+  cuando sudo no pide contraseña. Si la pide, pasa
+  `sudo_secret: "NOMBRE"` con un secreto guardado (pídelo al usuario
+  con `secret_request` temporal): la contraseña se inyecta por stdin
+  a `sudo -S` y nunca aparece en el comando, la respuesta ni el log;
+  el agente no la ve. Sin sudo y sin root, error claro sin colgarse.
+  `env_secrets` se preserva con `sudo --preserve-env` (sudoers debe
+  permitirlo: `SETENV`/`env_keep`).
+- **Windows**: si `thowishell.exe` ya corre como administrador,
+  directo. Si no, se pide elevación con UAC
+  (`Start-Process -Verb RunAs`) en el escritorio del usuario,
+  capturando la salida; si rechaza el aviso o no hay sesión
+  interactiva, error claro. No hay forma silenciosa ni trucos para
+  saltar UAC: para elevar siempre, ejecuta el `.exe` como
+  administrador. Al vencer el timeout se intenta matar el árbol
+  elevado, pero Windows puede impedirlo por nivel de integridad.
+
 ## Seguridad
 
-- Login con Argon2id, rate limit, cookie HttpOnly/SameSite y CSRF en
-  panel y terminal.
+- Login con Argon2id y rate limit persistente en SQLite (sobrevive a
+  reinicios): 5 fallos en 15 min por IP+usuario o 20 por IP bloquean
+  con backoff progresivo de 1, 5, 15 y hasta 60 minutos, respuesta
+  429 con `Retry-After`; un login correcto limpia los contadores. La
+  IP real se detecta según `TRUST_PROXY` (ver arriba), sin confiar en
+  cabeceras falsificables desde internet. Cookie HttpOnly/SameSite y
+  CSRF en panel y terminal. Cerrar sesión pide confirmación Material.
 - Tokens MCP y OAuth guardados como hash SHA-256; los del panel se
   revocan desde la UI. Códigos OAuth de un solo uso, PKCE S256
   obligatorio, refresh tokens con rotación.

@@ -25,12 +25,13 @@ import (
 )
 
 type config struct {
-	User    string
-	Pass    string
-	Port    int
-	AppURL  string // opcional; vacio = derivar del request
-	DataDir string
-	Shell   string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
+	User       string
+	Pass       string
+	Port       int
+	AppURL     string // opcional; vacio = derivar del request
+	DataDir    string
+	Shell      string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
+	TrustProxy string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
 }
 
 // exeDir es la carpeta del binario: ahi se busca el .env y ahi vive
@@ -81,6 +82,7 @@ func loadConfig(args []string) (config, error) {
 	fData := fs.String("data-dir", "", "directorio de datos (defecto data junto al binario)")
 	fEnv := fs.String("env", ".env", "ruta del archivo .env")
 	fShell := fs.String("shell", "", "shell a usar (defecto bash en Linux, PowerShell en Windows)")
+	fTrust := fs.String("trust-proxy", "", "proxies confiables: auto, siempre, nunca o IP/CIDR separados por comas")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -138,6 +140,13 @@ func loadConfig(args []string) (config, error) {
 		cfg.DataDir = d
 	}
 	cfg.Shell = pick(*fShell, "SHELL_CMD")
+	cfg.TrustProxy = pick(*fTrust, "TRUST_PROXY")
+	if cfg.TrustProxy == "" {
+		cfg.TrustProxy = "auto"
+	}
+	if _, err := parseProxyTrust(cfg.TrustProxy); err != nil {
+		return config{}, err
+	}
 	return cfg, nil
 }
 
@@ -145,7 +154,7 @@ type app struct {
 	cfg     config
 	store   *store
 	term    *termManager
-	limit   *rateLimiter
+	limit   *loginLimiter
 	tunnels *tunnelManager
 	// Clave de secretos permanentes: solo en memoria tras login.
 	secretsMu sync.Mutex
@@ -191,7 +200,8 @@ func run(args []string) error {
 		return fmt.Errorf("sin admin: define USER y PASS en .env, entorno o argumentos")
 	}
 	home, _ := os.UserHomeDir()
-	a := &app{cfg: cfg, store: st, limit: newRateLimiter()}
+	trust, _ := parseProxyTrust(cfg.TrustProxy) // validado en loadConfig
+	a := &app{cfg: cfg, store: st, limit: newLoginLimiter(st, trust)}
 	a.tunnels = newTunnelManager(st)
 	a.cleanupExpiredFill() // enlaces vencidos: fuera token y tunel propio
 	a.cleanupExpiredLinks()
@@ -319,7 +329,7 @@ func (a *app) origin(r *http.Request) string {
 		return a.cfg.AppURL
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || (a.limit.trustedRemote(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host

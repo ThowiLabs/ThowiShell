@@ -4,55 +4,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 )
 
 const sessionCookie = "thowishell_session"
-
-// rateLimiter simple en memoria: 10 fallos en 5 minutos por IP+usuario.
-type rateLimiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
-}
-
-func newRateLimiter() *rateLimiter { return &rateLimiter{hits: map[string][]time.Time{}} }
-
-func (l *rateLimiter) blocked(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cut := time.Now().Add(-5 * time.Minute)
-	keep := l.hits[key][:0]
-	for _, t := range l.hits[key] {
-		if t.After(cut) {
-			keep = append(keep, t)
-		}
-	}
-	l.hits[key] = keep
-	return len(keep) >= 10
-}
-
-func (l *rateLimiter) fail(key string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.hits[key] = append(l.hits[key], time.Now())
-}
-
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
 
 func (a *app) sessionToken(r *http.Request) string {
 	c, err := r.Cookie(sessionCookie)
@@ -151,19 +111,23 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	user := r.FormValue("user")
 	pass := r.FormValue("pass")
 	next := safeNext(r.FormValue("next"))
-	key := clientIP(r) + "|" + user
-	if a.limit.blocked(key) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		a.renderLogin(w, r, next, "Demasiados intentos. Espera unos minutos.")
+	ip := a.limit.clientIP(r)
+	if retry, blocked := a.limit.retryAfter(ip, user); blocked {
+		a.loginBlocked(w, r, next, retry)
 		return
 	}
 	id, ok := a.store.checkLogin(user, pass)
 	if !ok {
-		a.limit.fail(key)
+		if d := a.limit.recordFail(ip, user); d > 0 {
+			log.Printf("login bloqueado ip=%s usuario=%q duracion=%s", ip, user, d)
+			a.loginBlocked(w, r, next, d)
+			return
+		}
 		w.WriteHeader(http.StatusUnauthorized)
 		a.renderLogin(w, r, next, "Usuario o contrasena incorrectos.")
 		return
 	}
+	a.limit.recordSuccess(ip, user)
 	a.unlockSecrets(pass) // clave de secretos permanentes, solo en memoria
 	tok, err := a.store.createSession(id)
 	if err != nil {
@@ -176,6 +140,21 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		Secure: a.secureCookie(r), MaxAge: 7 * 24 * 3600,
 	})
 	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+// loginBlocked responde 429 con Retry-After, sin revelar si el
+// usuario existe. El login de OAuth pasa por este mismo handler.
+func (a *app) loginBlocked(w http.ResponseWriter, r *http.Request, next string, retry time.Duration) {
+	secs := int(retry.Seconds()) + 1
+	w.Header().Set("Retry-After", fmt.Sprint(secs))
+	w.WriteHeader(http.StatusTooManyRequests)
+	espera := fmt.Sprintf("%d segundos", secs)
+	if secs >= 120 {
+		espera = fmt.Sprintf("%d minutos", (secs+59)/60)
+	} else if secs >= 60 {
+		espera = "1 minuto"
+	}
+	a.renderLogin(w, r, next, "Demasiados intentos. Espera "+espera+" e intentalo de nuevo.")
 }
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {

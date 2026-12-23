@@ -274,6 +274,8 @@ func toolSystemInfo() (string, bool) {
 	for _, line := range systemStats() {
 		b.WriteString(line + "\n")
 	}
+	info := elevationInfo()
+	fmt.Fprintf(&b, "elevado: %v (puede_elevar: %v, metodo: %s)\n", info.YaElevado, info.PuedeElevar, info.Metodo)
 	return b.String(), false
 }
 

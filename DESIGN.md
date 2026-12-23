@@ -125,8 +125,9 @@ claro y oscuro.
   `data-confirm-label` vía el helper `confirmButton`. No crear un
   diálogo por fila ni por página.
 - Aplica a: revocar token, detener y eliminar túnel, eliminar
-  secreto, revocar enlace de descarga, y cualquier acción
-  destructiva o irreversible nueva.
+  secreto, revocar enlace de descarga, cerrar sesión (botón «Salir»
+  del sidebar, título «Cerrar sesion», acción en primario, no
+  `danger`) y cualquier acción destructiva o irreversible nueva.
 
 ## Botones e iconos
 

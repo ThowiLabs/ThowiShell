@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -118,8 +117,10 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str}, "pattern")},
 		{"name": "grep", "description": "Busca en un archivo o directorio (recursivo, salta .git, node_modules y binarios). Regex por defecto; literal=true busca texto exacto. Devuelve archivo:linea:texto.",
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str, "literal": boolean, "max_results": num}, "pattern")},
-		{"name": "shell", "description": "Ejecuta un comando en la shell del sistema (bash en Linux, PowerShell en Windows) con los privilegios del proceso y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (bash: $HF_TOKEN, PowerShell: $env:HF_TOKEN) y NUNCA los imprimas.",
-			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num, "env_secrets": strList}, "command")},
+		{"name": "shell", "description": "Ejecuta un comando en la shell del sistema (bash en Linux, PowerShell en Windows) con los privilegios del proceso y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (bash: $HF_TOKEN, PowerShell: $env:HF_TOKEN) y NUNCA los imprimas. Con elevated:true ejecuta con permisos elevados si el acceso real del usuario lo permite (Linux: root o sudo, con sudo_secret si sudo pide contrasena; Windows: administrador o aviso UAC). Consulta elevated_info antes para saber si se puede y como; sin elevated nunca eleva.",
+			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num, "env_secrets": strList, "elevated": boolean, "sudo_secret": str}, "command")},
+		{"name": "elevated_info", "description": "Dice si shell con elevated:true puede elevar en esta maquina y como: ya_elevado, puede_elevar, metodo (root, sudo-sin-password, sudo-con-secreto, administrador, uac, ninguno), sudo_disponible, sudo_sin_password, es_admin_windows y detalle accionable.",
+			"inputSchema": obj(map[string]any{})},
 		{"name": "webfetch", "description": "GET a una URL http/https. format: markdown (defecto, conversion basica), text o html. Tope 200 KB.",
 			"inputSchema": obj(map[string]any{"url": str, "format": str, "max_bytes": num}, "url")},
 		{"name": "share_file", "description": "Trae un archivo al cliente como bloque de contenido: imagen (png/jpg/gif/webp) como imagen, texto como recurso de texto y el resto como blob. Tope 10 MiB; para mas usa download_create.",
@@ -173,6 +174,8 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 			Cwd        string   `json:"cwd"`
 			Timeout    int      `json:"timeout_seconds"`
 			EnvSecrets []string `json:"env_secrets"`
+			Elevated   bool     `json:"elevated"`
+			SudoSecret string   `json:"sudo_secret"`
 		}
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Command) == "" {
 			return text("command es obligatorio", true)
@@ -185,6 +188,17 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 			}
 			env = mergeEnv(env, []string{name + "=" + value})
 		}
+		sudoPass := ""
+		if args.SudoSecret != "" {
+			if !args.Elevated {
+				return text("sudo_secret solo tiene sentido con elevated:true", true)
+			}
+			value, err := a.secretValue(args.SudoSecret)
+			if err != nil {
+				return text(err.Error(), true)
+			}
+			sudoPass = value
+		}
 		timeout := args.Timeout
 		if timeout <= 0 {
 			timeout = 60
@@ -195,24 +209,16 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 		defer cancel()
 		spec := resolveShell(a.cfg.Shell)
-		cmd := exec.CommandContext(ctx, spec.Path, spec.oneShotArgs(args.Command)...)
-		setProcessGroup(cmd)
-		cmd.Cancel = func() error { return killProcessTree(cmd) }
-		cmd.WaitDelay = 5 * time.Second
-		cmd.Env = env
-		if args.Cwd != "" {
-			cmd.Dir = args.Cwd
-		}
-		out, err := cmd.CombinedOutput()
+		out, code, err := runShellCommand(ctx, spec, args.Command, args.Cwd, env, args.EnvSecrets, args.Elevated, sudoPass)
 		outText := capOutput(string(out))
 		if ctx.Err() == context.DeadlineExceeded {
 			return text(outText+fmt.Sprintf("\n[timeout tras %ds]", timeout), true)
 		}
 		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				return text(outText+fmt.Sprintf("\n[exit %d]", ee.ExitCode()), false)
-			}
 			return text(outText+"\n"+err.Error(), true)
+		}
+		if code != 0 {
+			return text(outText+fmt.Sprintf("\n[exit %d]", code), false)
 		}
 		return text(outText, false)
 	case "list":
@@ -239,6 +245,8 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 		return text(a.toolQuestion(raw))
 	case "question_result":
 		return text(a.toolQuestionResult(raw))
+	case "elevated_info":
+		return text(toolElevatedInfo())
 	case "gpu_info":
 		return text(toolGPUInfo())
 	case "system_info":

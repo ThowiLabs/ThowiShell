@@ -37,9 +37,12 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 .sidebar{position:fixed;inset:0 auto 0 0;width:var(--side);padding:22px 14px;background:var(--surface-container-low);border-right:1px solid var(--outline-variant);display:flex;flex-direction:column;z-index:20;transition:transform .25s}
 .brand{display:flex;align-items:center;gap:12px;padding:2px 12px 25px}
 .brand-mark{width:38px;height:38px;object-fit:contain;flex:none}
-.login .brand-mark{width:72px;height:72px}
 .brand strong{font-size:16px;letter-spacing:-.3px}
 .brand small{display:block;color:var(--on-surface-variant);font-size:11px;margin-top:1px}
+.sidebar .brand{flex-direction:column;text-align:center;gap:6px;padding:6px 8px 22px;margin-bottom:6px;border-bottom:1px solid var(--outline-variant)}
+.sidebar .brand-mark{width:120px;height:120px;filter:drop-shadow(0 10px 18px #6750a433)}
+.sidebar .brand strong{font-size:21px;letter-spacing:-.5px}
+.sidebar .brand small{font-size:12px;margin-top:2px}
 .nav-label{padding:14px 12px 7px;color:var(--on-surface-variant);font-size:10px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase}
 .nav{display:grid;gap:4px}
 .nav a,.nav button{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 14px;border-radius:100px;color:var(--on-surface-variant);font-weight:600;background:transparent;border:0;cursor:pointer;width:100%;text-align:left;transition:.18s;white-space:nowrap;font-size:14px}
@@ -97,8 +100,17 @@ body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;displa
 .tk-keys{background:var(--surface-container)!important;border-color:var(--outline-variant)!important}
 .tk-key{background:var(--surface-container-high)!important;color:var(--on-surface)!important;border-color:var(--outline-variant)!important}
 .tk-key.on{background:var(--primary)!important;color:var(--on-primary)!important}
-.login{max-width:440px;margin:8vh auto;padding:0 18px;width:100%}
-.login .brand{padding:0 0 20px}
+body.login-page{background:radial-gradient(900px 520px at 50% -10%,var(--primary-container),transparent 65%),var(--surface);min-height:100dvh;display:grid;place-items:center;padding:22px 16px}
+.login{width:min(860px,100%);position:relative}
+.login-card{display:grid;grid-template-columns:1fr 1.1fr;background:var(--surface-container-low);border:1px solid var(--outline-variant);border-radius:28px;box-shadow:var(--shadow);overflow:hidden}
+.login-brand{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:44px 28px;background:linear-gradient(160deg,var(--primary-container),var(--surface-container-low) 88%)}
+.login-brand img{width:168px;height:168px;object-fit:contain;filter:drop-shadow(0 14px 24px #6750a440)}
+.login-brand strong{font-size:30px;letter-spacing:-.8px;line-height:1.1}
+.login-brand small{color:var(--on-surface-variant);font-size:13px}
+.login-form{padding:44px 40px;display:flex;flex-direction:column;justify-content:center}
+.login-form h1{font-size:24px;margin:0 0 24px}
+.login .theme-corner{position:absolute;top:14px;right:14px;z-index:2}
+@media(max-width:680px){.login-card{grid-template-columns:1fr}.login-brand{padding:34px 24px 8px;background:transparent}.login-brand img{width:132px;height:132px}.login-brand strong{font-size:26px}.login-form{padding:20px 26px 34px}.login-form h1{text-align:center}}
 .page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
 .page-head h1{margin:0}
 .btn.text{background:transparent;color:var(--primary);box-shadow:none}
@@ -293,9 +305,14 @@ func (a *app) jsonLD(r *http.Request) string {
 		`"author":{"@type":"Organization","name":"ThowiLabs"}}</script>`
 }
 
-func brandHTML() string {
-	return `<div class="brand"><picture><source type="image/webp" srcset="` + assetURL("logo-192.webp") + `">` +
-		`<img class="brand-mark" src="` + assetURL("logo-192.png") + `" width="38" height="38" alt="ThowiShell"></picture>` +
+func brandHTML() string { return brandSized(38) }
+
+// brandSized: logo + nombre; en el sidebar el CSS lo pone en su
+// propia columna centrada y protagonista.
+func brandSized(size int) string {
+	px := strconv.Itoa(size)
+	return `<div class="brand"><picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
+		`<img class="brand-mark" src="` + assetURL("logo-192.png") + `" width="` + px + `" height="` + px + `" alt="ThowiShell"></picture>` +
 		`<div><strong>ThowiShell</strong><small>Terminal y MCP</small></div></div>`
 }
 
@@ -319,7 +336,7 @@ func (a *app) nav(r *http.Request) string {
 		}
 		links.WriteString(`<a href="` + it.href + `"` + active + `>` + it.icon + it.label + `</a>`)
 	}
-	return `<aside class="sidebar" id="sidebar">` + brandHTML() +
+	return `<aside class="sidebar" id="sidebar">` + brandSized(120) +
 		`<div class="nav-label">Panel</div><nav class="nav">` + links.String() + `</nav>` +
 		`<div class="side-bottom"><nav class="nav"><form method="post" action="/logout" style="margin:0">` +
 		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
@@ -341,8 +358,11 @@ func publicHead() string {
 func (a *app) renderLogin(w http.ResponseWriter, r *http.Request, next, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(a.pageHead(r, "Entrar", a.jsonLD(r)))
-	b.WriteString(`<div class="login">` + publicHead() + `<div class="card">`)
+	b.WriteString(a.pageHeadClass(r, "Entrar", "login-page", a.jsonLD(r)))
+	b.WriteString(`<div class="login"><button class="icon-btn theme-corner" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button>` +
+		`<div class="login-card"><div class="login-brand"><picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
+		`<img src="` + assetURL("logo-192.png") + `" width="168" height="168" alt="ThowiShell"></picture>` +
+		`<strong>ThowiShell</strong><small>Terminal y MCP</small></div><div class="login-form"><h1>Entrar</h1>`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
@@ -351,7 +371,7 @@ func (a *app) renderLogin(w http.ResponseWriter, r *http.Request, next, errMsg s
 		`<label>Usuario</label><input name="user" autocomplete="username" required autofocus>` +
 		`<label>Contrasena</label><input name="pass" type="password" autocomplete="current-password" required>` +
 		`<button class="btn" type="submit" style="width:100%;justify-content:center">Entrar</button></form>`)
-	b.WriteString(`</div></div></body></html>`)
+	b.WriteString(`</div></div></div>` + themeJS + `</body></html>`)
 	_, _ = w.Write([]byte(b.String()))
 }
 

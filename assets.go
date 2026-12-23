@@ -68,6 +68,9 @@ var dashboardJS []byte
 //go:embed assets/processes.js
 var processesJS []byte
 
+//go:embed assets/speedtest.js
+var speedtestJS []byte
+
 type staticAsset struct {
 	body  []byte
 	ctype string
@@ -102,6 +105,7 @@ func init() {
 	add("app.js", appJS, "text/javascript; charset=utf-8")
 	add("dashboard.js", dashboardJS, "text/javascript; charset=utf-8")
 	add("processes.js", processesJS, "text/javascript; charset=utf-8")
+	add("speedtest.js", speedtestJS, "text/javascript; charset=utf-8")
 }
 
 // assetURL lleva ?v=<hash> para poder cachear un ano como immutable:

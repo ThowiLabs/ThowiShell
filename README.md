@@ -257,6 +257,13 @@ Windows usa `GetSystemTimes`, `GlobalMemoryStatusEx`,
 `system_info` y `gpu_info` devuelven lo mismo: nucleos efectivos y
 todas las GPU detectadas.
 
+La tarjeta de red trae un **Speedtest** con dos modos: **Mi enlace**
+mide entre tu navegador y ThowiShell (LAN o tunel) y **Internet**
+mide la salida a internet de la instancia contra Cloudflare
+(`speed.cloudflare.com`, sin cuenta ni clave). Ambos muestran ping,
+descarga y subida con un medidor circular; las pruebas van acotadas
+en tiempo y datos, una a la vez y cancelables.
+
 ## Enlaces de descarga
 
 `download_create` genera un enlace público para un archivo de hasta

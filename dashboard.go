@@ -293,8 +293,14 @@ func (a *app) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	card := func(id, label string) {
 		b.WriteString(`<div class="card metric"><div class="metric-head"><span>` + label + `</span>` +
 			`<strong id="m-` + id + `">—</strong></div>` +
-			`<canvas id="g-` + id + `" width="520" height="110" aria-label="Historial de ` + html.EscapeString(label) + `"></canvas>` +
-			`<div class="muted" id="d-` + id + `"></div></div>`)
+			`<canvas id="g-` + id + `" width="520" height="110" aria-label="Historial de ` + html.EscapeString(label) + `"></canvas>`)
+		if id == "red" {
+			// Speedtest experimental: boton junto a la tarjeta Red.
+			b.WriteString(`<div class="metric-foot"><div class="muted" id="d-red"></div>` +
+				`<button class="btn ghost small" type="button" data-open-modal="speedtest-modal">Speedtest</button></div></div>`)
+		} else {
+			b.WriteString(`<div class="muted" id="d-` + id + `"></div></div>`)
+		}
 	}
 	card("cpu", "CPU")
 	card("ram", "RAM")
@@ -314,6 +320,8 @@ func (a *app) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	total("/tunnels", iconGlobe, "tuneles", "Tuneles")
 	total("/processes", iconProcess, "procesos", "Procesos")
 	total("/connections", iconConn, "clientes", "Clientes conectados")
-	b.WriteString(`</div><script src="` + assetURL("dashboard.js") + `"></script></main></body></html>`)
+	b.WriteString(`</div>` + a.speedtestModalHTML(r) +
+		`<script src="` + assetURL("dashboard.js") + `"></script>` +
+		`<script src="` + assetURL("speedtest.js") + `"></script></main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))
 }

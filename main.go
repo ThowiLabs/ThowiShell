@@ -320,6 +320,10 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /metrics", a.requireAuth(redirectHome)) // compat: ahora es Dashboard
 	mux.HandleFunc("GET /dashboard.json", a.requireAuth(a.dashboardJSON))
 	mux.HandleFunc("GET /metrics.json", a.requireAuth(a.dashboardJSON)) // alias
+	mux.HandleFunc("POST /speedtest/ping", a.requireAuth(a.speedPing))
+	mux.HandleFunc("POST /speedtest/download", a.requireAuth(a.speedDownload))
+	mux.HandleFunc("POST /speedtest/upload", a.requireAuth(a.speedUpload))
+	mux.HandleFunc("POST /speedtest/internet", a.requireAuth(a.speedInternet))
 	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))
 	mux.HandleFunc("POST /tunnels/{id}/{action}", a.requireAuth(a.tunnelAction))

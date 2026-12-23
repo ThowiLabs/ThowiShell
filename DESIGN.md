@@ -334,6 +334,30 @@ claro y oscuro.
 - Nota visible de que el taste de proyecto vive en
   `.thowishell/taste.md` y gana en conflicto. Sin textos largos.
 
+## Speedtest
+
+- Boton pequeno en la tarjeta Red del Dashboard; abre ventana a
+  todo el ancho con una sola columna limpia, sin tarjetas ni
+  botones estaticos: el circulo **GO** grande con anillo degradado
+  es el control principal y se transforma en gauge al medir.
+- Componente reutilizable `ThowiSpeedtest.createGauge(root)` en
+  `assets/speedtest.js`: misma UI para los dos modos, sin IDs
+  fijos ni diseno duplicado. Selector de modo por iconos
+  (cadena = Mi enlace, globo = Internet) con tooltip y
+  `aria-label`, activo en cian, bloqueado mientras mide.
+- Cifras con peso ligero (tambien los numeros chiquitos de la
+  escala, sin contorno SVG heredado), unidades pequenas en gris.
+  Al medir, la cifra arranca en 0 y sube hacia el dato real sin
+  picos ni overshoot: primera muestra de ping descartada,
+  mediana corrida y denominador minimo al calcular Mbps en vivo.
+- Al terminar, el circulo se encoge a boton pequeno de Repetir y
+  sube con transicion suave; abajo los resultados
+  Ping/Descarga/Subida grandes y ligeros entran escalonados
+  (fade + subida) con barrita de color por fase. Sin arco
+  parcial residual ni espacio muerto.
+- Metadatos en gris pequeno bajo el circulo (conexion/servidor)
+  y una linea de que mide cada modo. Claro/oscuro con tokens.
+
 ## Estructura del frontend
 
 - `templates/head.html`: head compartido (SEO, favicon, manifest,
@@ -347,7 +371,7 @@ claro y oscuro.
   sidebar redimensionable, dropdown de usuario, modales,
   confirmaciones y copiar.
   JS por pagina solo si hace falta: `assets/terminal.js`,
-  `assets/dashboard.js`, `assets/processes.js`.
+  `assets/dashboard.js`, `assets/processes.js`, `assets/speedtest.js`.
 - Todo se sirve desde `/assets/...` con `go:embed`, hash en la URL
   (`?v=`) y cache immutable. Sin base64. El binario sigue estatico.
 - Regla: nada de CSS/JS incrustado en paginas ni textos gigantes en

@@ -43,7 +43,7 @@ body.sidebar-resizing .sidebar,body.sidebar-resizing .main{transition:none}
 .sidebar>.nav::-webkit-scrollbar{width:6px}
 .sidebar>.nav::-webkit-scrollbar-track{background:transparent}
 .sidebar>.nav::-webkit-scrollbar-thumb{background:transparent;border-radius:100px}
-.sidebar:hover .sidebar>.nav::-webkit-scrollbar-thumb,.sidebar:focus-within .sidebar>.nav::-webkit-scrollbar-thumb{background:var(--outline)}
+.sidebar:hover>.nav::-webkit-scrollbar-thumb,.sidebar:focus-within>.nav::-webkit-scrollbar-thumb{background:var(--outline)}
 .nav a,.nav button{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 14px;border-radius:100px;color:var(--on-surface-variant);font-weight:600;background:transparent;border:0;cursor:pointer;width:100%;text-align:left;transition:.18s;white-space:nowrap;font-size:14px}
 .nav a:hover,.nav button:hover{background:var(--surface-container-high)}
 .nav a.active{background:var(--secondary-container);color:var(--on-secondary-container)}
@@ -93,6 +93,13 @@ tbody tr:hover{background:var(--surface-container)}
 .metric-head span{color:var(--on-surface-variant);font-size:12px;font-weight:800;letter-spacing:.8px;text-transform:uppercase}
 .metric-head strong{font-size:26px;letter-spacing:-.6px}
 .metric canvas{width:100%;height:110px;display:block}
+.totals-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-top:16px}
+.total{display:flex;align-items:center;gap:14px;margin-bottom:0;color:var(--on-surface);transition:.18s}
+.total:hover{background:var(--surface-container-high)}
+.total-icon{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:14px;background:var(--primary-container);color:var(--on-primary-container)}
+.total-body{display:grid;gap:1px;min-width:0}
+.total-label{color:var(--on-surface-variant);font-size:12px;font-weight:800;letter-spacing:.8px;text-transform:uppercase}
+.total strong{font-size:26px;letter-spacing:-.6px;line-height:1.1}
 body.term-page{height:100dvh;overflow:hidden}
 body.term-page .main{height:100dvh;display:flex;flex-direction:column;min-height:0}
 body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}

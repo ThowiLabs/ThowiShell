@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"html"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,6 +48,7 @@ func (a *app) authServerMetadata(w http.ResponseWriter, r *http.Request) {
 		"code_challenge_methods_supported":      []string{"S256"},
 		"token_endpoint_auth_methods_supported": []string{"none"},
 		"scopes_supported":                      []string{"root", "offline_access"},
+		"client_id_metadata_document_supported": true,
 	})
 }
 
@@ -67,11 +71,13 @@ func (a *app) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		RedirectURIs []string `json:"redirect_uris"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.RedirectURIs) == 0 {
+		log.Printf("oauth register rechazado: metadata invalida")
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata"})
 		return
 	}
 	for _, uri := range req.RedirectURIs {
 		if !validRedirectURI(uri) {
+			log.Printf("oauth register rechazado: redirect_uri %q", uri)
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_redirect_uri"})
 			return
 		}
@@ -90,6 +96,8 @@ func (a *app) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 		"token_endpoint_auth_method": "none",
+		"scope":                      "root offline_access",
+		"client_id_issued_at":        time.Now().Unix(),
 	})
 }
 
@@ -111,6 +119,55 @@ func (a *app) loadClient(id string) (oauthClient, bool) {
 	return c, true
 }
 
+// loadCIMD resuelve un client_id que es una URL https de documento de
+// metadata (Client ID Metadata Document, MCP 2025-11-25): lo descarga,
+// comprueba que declara ese mismo client_id y cachea el cliente.
+func (a *app) loadCIMD(id string) (oauthClient, bool) {
+	u, err := url.Parse(id)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return oauthClient{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, id, nil)
+	if err != nil {
+		return oauthClient{}, false
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		log.Printf("oauth cimd: descarga fallo %q: %v", id, err)
+		return oauthClient{}, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("oauth cimd: %q respondio %d", id, resp.StatusCode)
+		return oauthClient{}, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return oauthClient{}, false
+	}
+	var doc struct {
+		ClientID     string   `json:"client_id"`
+		ClientName   string   `json:"client_name"`
+		RedirectURIs []string `json:"redirect_uris"`
+	}
+	if json.Unmarshal(body, &doc) != nil || doc.ClientID != id || len(doc.RedirectURIs) == 0 {
+		log.Printf("oauth cimd: documento invalido en %q", id)
+		return oauthClient{}, false
+	}
+	for _, uri := range doc.RedirectURIs {
+		if !validRedirectURI(uri) {
+			return oauthClient{}, false
+		}
+	}
+	uris, _ := json.Marshal(doc.RedirectURIs)
+	_, _ = a.store.db.Exec(`INSERT OR REPLACE INTO oauth_clients(client_id,name,redirect_uris,created) VALUES(?,?,?,?)`,
+		id, doc.ClientName, string(uris), time.Now().Unix())
+	return oauthClient{ID: id, Name: doc.ClientName, URIs: doc.RedirectURIs}, true
+}
+
 // validateAuthorize comprueba cliente, redirect exacto y PKCE.
 func (a *app) validateAuthorize(r *http.Request) (oauthClient, string) {
 	q := r.URL.Query()
@@ -118,6 +175,9 @@ func (a *app) validateAuthorize(r *http.Request) (oauthClient, string) {
 		q = r.Form
 	}
 	client, ok := a.loadClient(q.Get("client_id"))
+	if !ok {
+		client, ok = a.loadCIMD(q.Get("client_id"))
+	}
 	if !ok {
 		return client, "cliente no registrado"
 	}

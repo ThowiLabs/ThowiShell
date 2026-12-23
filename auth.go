@@ -87,10 +87,11 @@ func (a *app) validCSRF(r *http.Request) bool {
 // (APP_URL si esta definida, si no el Host del request). El esquema
 // no se compara: tras un proxy o en LAN el navegador puede mandar
 // https y el servidor derivar http, y eso no es un ataque; el CSRF
-// sigue exigido aparte.
+// sigue exigido aparte. Algunos navegadores mandan Origin: null
+// en POST de formularios; se acepta porque el CSRF manda.
 func (a *app) validOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
-	if origin == "" {
+	if origin == "" || origin == "null" {
 		return true
 	}
 	u, err := url.Parse(origin)

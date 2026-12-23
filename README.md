@@ -37,6 +37,22 @@ duplicarla. El flujo SSE lleva ping cada 10 s para detectar
 conexiones muertas y atravesar proxies/túneles que cortan
 conexiones largas. Un punto en la esquina indica el estado.
 
+## Capturas
+
+![Dashboard de ThowiShell con metricas en vivo y totales de tokens, tuneles, procesos y clientes conectados](docs/capturas/dashboard-oscuro.webp)
+
+![Pantalla de autorizacion para conectar ChatGPT a ThowiShell, con nombre de la conexion](docs/capturas/autorizacion-chatgpt-oscuro.webp)
+
+| Terminal web en tema oscuro | Conexiones OAuth con nombre |
+|---|---|
+| ![Terminal web de ThowiShell en tema oscuro](docs/capturas/terminal-oscuro.webp) | ![Pagina de conexiones OAuth de ThowiShell](docs/capturas/conexiones-oscuro.webp) |
+| **Procesos en segundo plano** | **Tuneles publicos** |
+| ![Pagina de procesos en segundo plano de ThowiShell](docs/capturas/procesos-oscuro.webp) | ![Pagina de tuneles publicos de ThowiShell](docs/capturas/tuneles-oscuro.webp) |
+
+<p align="center">
+  <img src="docs/capturas/login-oscuro.webp" alt="Pantalla de inicio de sesion de ThowiShell" width="720">
+</p>
+
 ## Arranque
 
 ```bash

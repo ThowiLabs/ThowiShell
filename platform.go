@@ -22,6 +22,7 @@ type ptyProc interface {
 	io.Reader
 	io.Writer
 	Resize(cols, rows int) error
+	Pid() int // pid de la shell
 	Wait() error
 	Kill() error
 	Close() error

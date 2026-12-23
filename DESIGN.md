@@ -229,14 +229,85 @@ claro y oscuro.
   funcionando).
 - Colores de la terminal teñidos según el tema claro/oscuro activo,
   y cambian al alternar el tema sin recargar.
-- La sesión vive en el servidor y **sobrevive a desconexiones**:
-  recargar o perder la red reengancha a la misma shell (mismo cwd y
-  programas). Expira tras 60 min sin cliente conectado.
-- Reconexión automática con backoff; la salida se retoma por offset
-  sin duplicar ni perder lo generado durante la caída, y la entrada
-  tecleada sin red se encola y se envía al volver, sin duplicar.
-- Estado de conexión: un solo punto (verde conectado, ámbar
-  pulsante reconectando, rojo cerrada), sin textos explicativos.
+- **Pestañas persistentes tipo screen**: barra de pestañas Material
+  sobre la terminal (fondo `surface-container-low`, activa en
+  `surface` con borde `outline-variant`, radios 14px arriba), cada
+  una con su punto de estado, nombre y X de cerrar; botones icono
+  `+` (nueva) y lista (sesiones) a la derecha. En móvil la barra se
+  desplaza en horizontal sin scrollbar visible.
+- Crear, cerrar (X o Ctrl+Shift+W), renombrar (doble clic o F2,
+  modal a todo el ancho), reordenar arrastrando y cambiar con
+  Ctrl+Tab / Ctrl+Shift+Tab o Alt+1..9; Ctrl+Shift+T crea una nueva
+  (el navegador puede reservarse algunos atajos). Máximo 16.
+- Cerrar una pestaña simple con un proceso corriendo pide
+  confirmación Material que nombra el proceso; sin proceso, cierra
+  directo. Cerrar mata la sesión: no quedan fantasmas. La X de una
+  pestaña grupo siempre confirma nombrando ambas sesiones y sus
+  procesos en curso (con datos frescos del servidor) y cierra el
+  grupo completo: nunca una sola por accidente.
+- El botón lista abre el modal **Sesiones**: cada sesión con punto
+  de estado (conectada verde, sin cliente gris, terminada roja),
+  nombre, estado, proceso en primer plano, desde cuándo y última
+  actividad, con abrir y matar (confirmación Material). Ahí van
+  también los atajos, en una línea discreta.
+- Las pestañas viven en el **servidor** (SQLite: id estable, nombre,
+  orden, cwd, scrollback de 1 MiB, estado, última actividad), nunca
+  en `sessionStorage`: recargar reengancha las mismas pestañas y la
+  misma shell por pestaña, sin duplicar. Solo la pestaña activa, el
+  id de cliente y la secuencia de entrada van en `localStorage`.
+- La shell vive en un **proceso ayudante desacoplado** por sesión
+  (mismo binario, `--term-helper`): cerrar el navegador y reiniciar
+  ThowiShell sin apagar la máquina conservan shell y comando en
+  curso (en systemd la unidad lleva `KillMode=process`). Si la
+  máquina se apaga, la pestaña se restaura con historial y shell
+  nueva en el mismo cwd, con aviso en la propia terminal. Expira
+  tras `TERMINAL_TTL_DAYS` días (defecto 7, 0=nunca) sin cliente ni
+  actividad, con limpieza de fila y archivos.
+- **Dividir en dos paneles** (solo escritorio): botones icono en la
+  barra de pestañas (lado a lado / arriba-abajo, con tooltip) o
+  Alt+Shift+V / Alt+Shift+H; Ctrl+Shift+O cambia de panel. Al
+  dividir una pestaña simple, un selector Material pide el segundo
+  panel: una sesión existente (pestañas simples, con nombre y
+  estado; sale de pestañas sin tocar su proceso) o el botón
+  «Terminal nueva»; cancelar no cambia nada y sin elegibles el
+  selector lo dice. Ya dividida, dividir solo cambia la dirección.
+  Cada panel es su propia sesión persistente; el divisor se
+  arrastra para redimensionar (doble clic mitad y mitad, flechas
+  con foco, overlay oscuro al arrastrar) y el panel enfocado lleva
+  borde `primary`.
+- **Grupo como Windows 11**: la dividida se ve como una sola
+  pestaña grupo, más ancha, con icono de división según la
+  dirección y ambos nombres en orden («Terminal 1 | Terminal 2»,
+  cada nombre truncable por separado para que ninguno tape al
+  otro; tooltip y `aria-label` con ambos completos; el panel
+  enfocado va subrayado). Nunca se ve como una terminal suelta.
+  La X de un panel es «Quitar grupo»: **siempre visible** (nunca
+  solo al pasar la mano; si no se ve, no se encuentra) y clicable
+  también en el panel no enfocado — pulsar esa X no debe enfocar
+  el panel ni mover nodos del DOM entre `pointerdown` y `click`,
+  porque el navegador cancela el clic y no pasa nada. Además, con
+  la pestaña grupo activa, la barra muestra el botón visible
+  «Quitar grupo» (tooltip «Quitar grupo (las terminales quedan
+  como pestañas)»): un clic deshace la división y devuelve ambas
+  como pestañas arriba, sin matar sesión ni proceso y sin
+  confirmación. La X de la pestaña grupo lleva tooltip «Cerrar
+  grupo» y confirma antes de matar las dos (ver cerrar, arriba).
+  Renombrar desde la pestaña grupo (doble clic o
+  F2) ofrece cuál panel en un selector segmentado, con el enfocado
+  preseleccionado; el «|» no va en un nombre (es el separador).
+  Matar una sesión desde Sesiones deja al hermano a todo el
+  espacio como pestaña simple. Cada sesión tiene
+  nombre único («Terminal N» libre al crear o dividir; duplicados
+  viejos se renombran al cargar), consistente en pestañas, paneles
+  y la lista de sesiones.
+  Dirección y proporción viven en el servidor (SQLite) y sobreviven
+  recarga y reinicio. En móvil no se ofrece dividir: una pestaña
+  dividida se ve de un panel a la vez, con botón «Cambiar panel».
+- Reconexión automática con backoff por pestaña; la salida se retoma
+  por offset sin duplicar ni perder lo generado durante la caída, y
+  la entrada tecleada sin red se encola y se envía al volver, sin
+  duplicar. Una shell que termina deja la pestaña en rojo con botón
+  «Shell nueva» (mismo historial y cwd).
 
 ## Accesibilidad básica
 

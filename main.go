@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,14 +40,15 @@ func displayVersion() string {
 }
 
 type config struct {
-	ShowVersion bool
-	User        string
-	Pass        string
-	Port        int
-	AppURL      string // opcional; vacio = derivar del request
-	DataDir     string
-	Shell       string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
-	TrustProxy  string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
+	ShowVersion     bool
+	User            string
+	Pass            string
+	Port            int
+	AppURL          string // opcional; vacio = derivar del request
+	DataDir         string
+	Shell           string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
+	TrustProxy      string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
+	TerminalTTLDays int    // TERMINAL_TTL_DAYS: dias sin cliente ni actividad (defecto 7, 0=nunca)
 }
 
 // exeDir es la carpeta del binario: ahi se busca el .env y ahi vive
@@ -99,6 +101,7 @@ func loadConfig(args []string) (config, error) {
 	fShell := fs.String("shell", "", "shell a usar (defecto bash en Linux, PowerShell en Windows)")
 	fVersion := fs.Bool("version", false, "imprime la version y sale")
 	fTrust := fs.String("trust-proxy", "", "proxies confiables: auto, siempre, nunca o IP/CIDR separados por comas")
+	fTermTTL := fs.Int("terminal-ttl-days", -1, "dias que vive una sesion de terminal sin cliente ni actividad (defecto 7, 0=nunca)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -122,7 +125,7 @@ func loadConfig(args []string) (config, error) {
 		}
 		return dot[envKey]
 	}
-	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion}
+	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion, TerminalTTLDays: 7}
 	cfg.Pass = pick(*fPass, "PASS")
 	switch {
 	case *fUser != "":
@@ -157,6 +160,16 @@ func loadConfig(args []string) (config, error) {
 	}
 	cfg.Shell = pick(*fShell, "SHELL_CMD")
 	cfg.TrustProxy = pick(*fTrust, "TRUST_PROXY")
+	if v := pick("", "TERMINAL_TTL_DAYS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return config{}, fmt.Errorf("TERMINAL_TTL_DAYS invalido: %q", v)
+		}
+		cfg.TerminalTTLDays = n
+	}
+	if *fTermTTL >= 0 {
+		cfg.TerminalTTLDays = *fTermTTL
+	}
 	if cfg.TrustProxy == "" {
 		cfg.TrustProxy = "auto"
 	}
@@ -243,9 +256,13 @@ func runCtx(ctx context.Context, args []string) error {
 	a.cleanupExpiredLinks()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
-	a.term = newTermManager(home, cfg.Shell)
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
+	if err != nil {
+		return err
+	}
+	a.term = newTermManager(st, cfg.DataDir, home, cfg.Shell, cfg.TerminalTTLDays)
+	defer a.term.shutdown()
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -264,7 +281,7 @@ func runCtx(ctx context.Context, args []string) error {
 		}
 	}()
 	log.Printf("ThowiShell %s en http://0.0.0.0:%d (datos en %s, shell %s)", displayVersion(), cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
@@ -328,11 +345,18 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))
 	mux.HandleFunc("POST /tunnels/{id}/{action}", a.requireAuth(a.tunnelAction))
 	// Terminal (auth + CSRF)
+	mux.HandleFunc("GET /terminal/sesiones", a.requireAuth(a.term.listSessions))
 	mux.HandleFunc("POST /terminal/sesiones", a.requireAuth(a.term.createOrResume))
+	mux.HandleFunc("POST /terminal/sesiones/orden", a.requireAuth(a.term.reorder))
 	mux.HandleFunc("GET /terminal/sesiones/{id}/flujo", a.requireAuth(a.term.stream))
 	mux.HandleFunc("POST /terminal/sesiones/{id}/entrada", a.requireAuth(a.term.input))
 	mux.HandleFunc("POST /terminal/sesiones/{id}/tamano", a.requireAuth(a.term.resize))
 	mux.HandleFunc("POST /terminal/sesiones/{id}/cerrar", a.requireAuth(a.term.close))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/renombrar", a.requireAuth(a.term.rename))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/reiniciar", a.requireAuth(a.term.restart))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/dividir", a.requireAuth(a.term.dividir))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/desdividir", a.requireAuth(a.term.desdividir))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/division", a.requireAuth(a.term.division))
 	// Assets sin CDN
 	mux.HandleFunc("GET /assets/thowikit.css", asset(design.CSS(), "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/xterm.css", asset(terminal.VendorCSS(), "text/css; charset=utf-8"))

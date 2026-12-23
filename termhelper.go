@@ -1,0 +1,447 @@
+package main
+
+// Ayudante de terminal: cada sesion PTY/ConPTY vive en un proceso
+// ayudante desacoplado (el mismo binario con --term-helper), no en el
+// proceso principal. Asi la shell y su comando en curso sobreviven a
+// cerrar el navegador y a reiniciar ThowiShell sin apagar la maquina:
+// al volver, el proceso principal se reengancha al ayudante por
+// loopback con un token y retoma la salida por offset. Si la maquina
+// se apaga el ayudante muere con ella y la sesion se restaura desde
+// SQLite (pestana, historial y cwd) con una shell nueva.
+//
+// Protocolo ayudante <-> principal (TCP 127.0.0.1, tramas
+// [tipo 1B][longitud 4B BE][datos]):
+//
+//	principal -> ayudante: 'A' token (primera trama), 'I' entrada,
+//	                       'R' tamano (cols,rows uint16 BE),
+//	                       'S' pedir estado, 'K' matar la sesion
+//	ayudante -> principal: 'H' hola JSON, 'D' datos (offset final
+//	                       uint64 BE + bytes), 'S' estado JSON,
+//	                       'E' la shell termino
+//
+// El ayudante guarda el ultimo MiB de salida y lo vuelca a un archivo
+// de scrollback (0600) para que el historial sobreviva aunque el
+// principal este caido cuando la shell produce salida o termina.
+
+import (
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const termFrameMax = 4 << 20
+
+func writeTermFrame(w io.Writer, tipo byte, payload []byte) error {
+	var head [5]byte
+	head[0] = tipo
+	binary.BigEndian.PutUint32(head[1:], uint32(len(payload)))
+	if _, err := w.Write(head[:]); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		_, err := w.Write(payload)
+		return err
+	}
+	return nil
+}
+
+func readTermFrame(r io.Reader) (byte, []byte, error) {
+	var head [5]byte
+	if _, err := io.ReadFull(r, head[:]); err != nil {
+		return 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(head[1:])
+	if n > termFrameMax {
+		return 0, nil, fmt.Errorf("trama de terminal demasiado grande: %d", n)
+	}
+	payload := make([]byte, n)
+	if n > 0 {
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return 0, nil, err
+		}
+	}
+	return head[0], payload, nil
+}
+
+// helperStatus es el estado vivo que reporta el ayudante.
+type helperStatus struct {
+	PID     int    `json:"pid"`
+	Proceso string `json:"proceso"` // proceso en primer plano si se sabe
+	Ocupado bool   `json:"ocupado"` // hay un comando corriendo, no solo la shell
+	CWD     string `json:"cwd"`
+	Total   int64  `json:"total"`
+	Exited  bool   `json:"exited"`
+	Cols    int    `json:"cols"`
+	Rows    int    `json:"rows"`
+}
+
+// init: el ayudante se detecta antes que cualquier otra cosa para que
+// tambien funcione cuando el ejecutable es el binario de pruebas.
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == "--term-helper" {
+		if err := runTermHelper(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "term-helper:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+}
+
+type termHelper struct {
+	proc       ptyProc
+	token      string
+	scrollPath string
+	ttl        time.Duration
+
+	mu         sync.Mutex
+	buffer     []byte
+	total      int64
+	cols, rows int
+	exited     bool
+	client     net.Conn
+	clientMu   sync.Mutex // serializa escrituras al cliente
+	lastClient time.Time
+	lastOutput time.Time
+	dirty      bool
+}
+
+func runTermHelper(args []string) error {
+	fs := flag.NewFlagSet("term-helper", flag.ContinueOnError)
+	fID := fs.String("id", "", "id de sesion")
+	fCWD := fs.String("cwd", "", "directorio inicial")
+	fCols := fs.Int("cols", 100, "columnas")
+	fRows := fs.Int("rows", 30, "filas")
+	fShell := fs.String("shell", "", "SHELL_CMD original")
+	fReady := fs.String("ready", "", "archivo donde anunciar la direccion")
+	fScroll := fs.String("scroll", "", "archivo de scrollback")
+	fTTL := fs.Int("ttl-hours", 0, "horas sin cliente ni salida antes de expirar (0=nunca)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	token := os.Getenv("THOWISHELL_TERM_TOKEN")
+	_ = os.Unsetenv("THOWISHELL_TERM_TOKEN")
+	if token == "" || *fID == "" {
+		return fmt.Errorf("faltan id o token")
+	}
+	ignoreHangup()
+	cwd := *fCWD
+	if cwd == "" {
+		cwd, _ = os.UserHomeDir()
+	}
+	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
+		cwd, _ = os.UserHomeDir()
+	}
+	proc, err := startPTY(resolveShell(*fShell), cwd, baseEnv(true), *fCols, *fRows)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = proc.Kill()
+		_ = proc.Close()
+		return err
+	}
+	h := &termHelper{proc: proc, token: token, scrollPath: *fScroll,
+		cols: *fCols, rows: *fRows, lastClient: time.Now(), lastOutput: time.Now()}
+	if *fTTL > 0 {
+		h.ttl = time.Duration(*fTTL) * time.Hour
+	}
+	if *fReady != "" {
+		ready, _ := json.Marshal(map[string]any{"addr": ln.Addr().String(), "pid": os.Getpid()})
+		tmp := *fReady + ".tmp"
+		if err := os.WriteFile(tmp, ready, 0o600); err == nil {
+			_ = os.Rename(tmp, *fReady)
+		}
+	}
+	go h.pump()
+	go func() {
+		_ = proc.Wait()
+		proc.finish()
+		h.mu.Lock()
+		h.exited = true
+		h.mu.Unlock()
+		h.writeScroll()
+		h.send('E', nil)
+		// Margen para que el principal reciba el fin y el ultimo
+		// trozo; despues el ayudante ya no tiene nada que guardar
+		// (el historial queda en el archivo de scrollback y SQLite).
+		time.Sleep(time.Second)
+		os.Exit(0)
+	}()
+	go h.housekeep()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go h.serve(conn)
+	}
+}
+
+// pump lee la salida del PTY: buffer acotado, reenvio al cliente y
+// marca de scrollback sucio.
+func (h *termHelper) pump() {
+	buf := make([]byte, 8192)
+	for {
+		n, err := h.proc.Read(buf)
+		if n > 0 {
+			chunk := append([]byte{}, buf[:n]...)
+			h.mu.Lock()
+			h.total += int64(n)
+			h.buffer = append(h.buffer, chunk...)
+			if len(h.buffer) > termBufferBytes {
+				h.buffer = append([]byte{}, h.buffer[len(h.buffer)-termBufferBytes:]...)
+			}
+			h.lastOutput = time.Now()
+			h.dirty = true
+			total := h.total
+			h.mu.Unlock()
+			payload := make([]byte, 8, 8+n)
+			binary.BigEndian.PutUint64(payload, uint64(total))
+			payload = append(payload, chunk...)
+			h.send('D', payload)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (h *termHelper) send(tipo byte, payload []byte) {
+	h.mu.Lock()
+	conn := h.client
+	h.mu.Unlock()
+	if conn == nil {
+		return
+	}
+	h.clientMu.Lock()
+	defer h.clientMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	if err := writeTermFrame(conn, tipo, payload); err != nil {
+		_ = conn.Close()
+	}
+}
+
+func (h *termHelper) status() helperStatus {
+	proceso, ocupado, cwd := foregroundInfo(h.proc)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if proceso == "" {
+		proceso = "shell"
+	}
+	return helperStatus{PID: h.proc.Pid(), Proceso: proceso, Ocupado: ocupado,
+		CWD: cwd, Total: h.total, Exited: h.exited, Cols: h.cols, Rows: h.rows}
+}
+
+func (h *termHelper) serve(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	tipo, payload, err := readTermFrame(conn)
+	if err != nil || tipo != 'A' ||
+		subtle.ConstantTimeCompare(payload, []byte(h.token)) != 1 {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	// Un solo principal a la vez: la conexion nueva sustituye a la
+	// anterior (reinicio del principal sin cerrar la vieja). El
+	// clientMu se toma antes de publicar el cliente para que ningun
+	// dato en vivo se cuele antes del hola y el replay.
+	h.clientMu.Lock()
+	h.mu.Lock()
+	old := h.client
+	h.client = conn
+	h.lastClient = time.Now()
+	replay := append([]byte{}, h.buffer...)
+	total, exited := h.total, h.exited
+	h.mu.Unlock()
+	if old != nil && old != conn {
+		_ = old.Close()
+	}
+	st := h.status()
+	st.Total = total
+	hola, _ := json.Marshal(st)
+	_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	err = writeTermFrame(conn, 'H', hola)
+	if err == nil && len(replay) > 0 {
+		p := make([]byte, 8, 8+len(replay))
+		binary.BigEndian.PutUint64(p, uint64(total))
+		p = append(p, replay...)
+		err = writeTermFrame(conn, 'D', p)
+	}
+	if err == nil && exited {
+		err = writeTermFrame(conn, 'E', nil)
+	}
+	h.clientMu.Unlock()
+	if err != nil {
+		h.mu.Lock()
+		if h.client == conn {
+			h.client = nil
+			h.lastClient = time.Now()
+		}
+		h.mu.Unlock()
+		return
+	}
+	defer func() {
+		h.mu.Lock()
+		if h.client == conn {
+			h.client = nil
+			h.lastClient = time.Now()
+		}
+		h.mu.Unlock()
+	}()
+	for {
+		tipo, payload, err := readTermFrame(conn)
+		if err != nil {
+			return
+		}
+		h.mu.Lock()
+		h.lastClient = time.Now()
+		h.mu.Unlock()
+		switch tipo {
+		case 'I':
+			_, _ = h.proc.Write(payload)
+		case 'R':
+			if len(payload) == 4 {
+				cols := int(binary.BigEndian.Uint16(payload))
+				rows := int(binary.BigEndian.Uint16(payload[2:]))
+				h.mu.Lock()
+				h.cols, h.rows = cols, rows
+				h.mu.Unlock()
+				_ = h.proc.Resize(cols, rows)
+			}
+		case 'S':
+			st, _ := json.Marshal(h.status())
+			h.send('S', st)
+		case 'K':
+			_ = h.proc.Kill()
+			_ = h.proc.Close()
+			h.writeScroll()
+			os.Exit(0)
+		}
+	}
+}
+
+// housekeep vuelca el scrollback sucio y expira la sesion si nadie
+// vuelve ni hay salida durante el TTL (el principal tambien limpia
+// por SQLite; esto cubre que el principal nunca regrese).
+func (h *termHelper) housekeep() {
+	for range time.Tick(2 * time.Second) {
+		h.mu.Lock()
+		dirty := h.dirty
+		h.dirty = false
+		expired := h.ttl > 0 && h.client == nil &&
+			time.Since(h.lastClient) > h.ttl && time.Since(h.lastOutput) > h.ttl
+		h.mu.Unlock()
+		if dirty {
+			h.writeScroll()
+		}
+		if expired {
+			_ = h.proc.Kill()
+			_ = h.proc.Close()
+			os.Exit(0)
+		}
+	}
+}
+
+// writeScroll guarda [total uint64 BE][buffer] de forma atomica.
+func (h *termHelper) writeScroll() {
+	if h.scrollPath == "" {
+		return
+	}
+	h.mu.Lock()
+	data := make([]byte, 8, 8+len(h.buffer))
+	binary.BigEndian.PutUint64(data, uint64(h.total))
+	data = append(data, h.buffer...)
+	h.mu.Unlock()
+	tmp := h.scrollPath + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(h.scrollPath), 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(tmp, data, 0o600); err == nil {
+		_ = os.Rename(tmp, h.scrollPath)
+	}
+}
+
+func readScrollFile(path string) (buffer []byte, total int64, ok bool) {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) < 8 {
+		return nil, 0, false
+	}
+	total = int64(binary.BigEndian.Uint64(data))
+	return data[8:], total, true
+}
+
+// termLink es la conexion del principal con un ayudante.
+type termLink struct {
+	conn net.Conn
+	mu   sync.Mutex
+}
+
+func (l *termLink) send(tipo byte, payload []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_ = l.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return writeTermFrame(l.conn, tipo, payload)
+}
+
+func (l *termLink) close() { _ = l.conn.Close() }
+
+// dialHelper conecta y autentica; devuelve el hola y el replay
+// inicial (buffer y offset final del ayudante).
+func dialHelper(addr, token string) (*termLink, helperStatus, []byte, error) {
+	var st helperStatus
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return nil, st, nil, err
+	}
+	link := &termLink{conn: conn}
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if err := link.send('A', []byte(token)); err != nil {
+		conn.Close()
+		return nil, st, nil, err
+	}
+	tipo, payload, err := readTermFrame(conn)
+	if err != nil || tipo != 'H' {
+		conn.Close()
+		return nil, st, nil, fmt.Errorf("ayudante sin hola (%q, %v)", tipo, err)
+	}
+	_ = json.Unmarshal(payload, &st)
+	var replay []byte
+	if st.Total > 0 {
+		// Tras el hola viene una trama de datos con todo el buffer.
+		// Si la shell ya termino puede venir 'E'; se trata en el pump.
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		tipo, payload, err = readTermFrame(conn)
+		if err == nil && tipo == 'D' && len(payload) >= 8 {
+			replay = payload[8:]
+		} else if err == nil && tipo == 'E' {
+			st.Exited = true
+		} else if err != nil {
+			// Sin replay legible no se puede reenganchar con
+			// fiabilidad: mejor restaurar desde SQLite.
+			conn.Close()
+			return nil, st, nil, err
+		}
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return link, st, replay, nil
+}
+
+// helperTTLHours convierte el TTL en dias a horas para el ayudante,
+// con un dia extra de margen: quien manda en la expiracion es el
+// principal (SQLite); el ayudante solo se limpia si nadie vuelve.
+func helperTTLHours(ttlDays int) string {
+	if ttlDays <= 0 {
+		return "0"
+	}
+	return strconv.Itoa((ttlDays + 1) * 24)
+}

@@ -56,7 +56,7 @@ const siteDescription = "ThowiShell: terminal web resiliente y servidor MCP en u
 
 var pageDescriptions = map[string]string{
 	"Entrar":     siteDescription,
-	"Terminal":   "Terminal web de ThowiShell: sesion persistente que sobrevive a desconexiones, en Linux y Windows.",
+	"Terminal":   "Terminal web de ThowiShell: pestanas persistentes tipo screen que sobreviven a desconexiones y reinicios, en Linux y Windows.",
 	"Tokens MCP": "Tokens MCP de ThowiShell para conectar agentes de IA por Bearer u OAuth 2.1.",
 	"Tuneles":    "Tuneles Gradio de ThowiShell: publica un puerto local con una URL publica temporal.",
 	"Secretos":   "Secretos cifrados de ThowiShell: la IA pide el dato sin verlo nunca.",
@@ -132,7 +132,6 @@ func (a *app) terminalPage(w http.ResponseWriter, r *http.Request) {
 		`<main><div id="term" data-csrf="` + a.csrfToken(r) + `"></div></main></div>` +
 		`<link rel="stylesheet" href="/assets/xterm.css">` +
 		`<script src="/assets/xterm.js"></script><script src="/assets/addon-fit.js"></script><script src="` + assetURL("terminal.js") + `"></script>` +
-		a.csrfToken(r) + `'});if(window.__thowiPaintTheme)window.__thowiPaintTheme();</script>` +
 		`</body></html>`))
 }
 

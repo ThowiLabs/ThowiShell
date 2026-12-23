@@ -239,6 +239,9 @@ WorkingDirectory=` + installBaseDir + `
 ExecStart=` + installBaseDir + `/thowishell --env ` + installBaseDir + `/.env --data-dir ` + installBaseDir + `/data
 Restart=on-failure
 RestartSec=3
+# Solo muere el principal: los ayudantes de terminal (sesiones
+# persistentes) sobreviven al reinicio del servicio.
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

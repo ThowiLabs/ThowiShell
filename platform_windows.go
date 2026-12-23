@@ -38,6 +38,8 @@ func (p *conptyProc) Resize(cols, rows int) error {
 	return windows.ResizePseudoConsole(p.hpc, windows.Coord{X: int16(cols), Y: int16(rows)})
 }
 
+func (p *conptyProc) Pid() int { return int(p.pid) }
+
 func (p *conptyProc) Wait() error {
 	p.once.Do(func() {
 		_, _ = windows.WaitForSingleObject(p.proc, windows.INFINITE)

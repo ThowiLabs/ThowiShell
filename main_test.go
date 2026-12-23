@@ -55,7 +55,7 @@ func testApp(t *testing.T) (*app, *httptest.Server) {
 	}
 	auto, _ := parseProxyTrust("auto")
 	a := &app{cfg: config{Port: 8080, TrustProxy: "auto"}, store: st, limit: newLoginLimiter(st, auto)}
-	a.term = newTermManager(t.TempDir(), "")
+	a.term = newTermManager(st, t.TempDir(), t.TempDir(), "", 7)
 	srv := httptest.NewServer(a.routes())
 	t.Cleanup(srv.Close)
 	return a, srv

@@ -26,16 +26,53 @@ Usa xterm.js y `design` de
 [thowikit](https://github.com/ThowiLabs/thowikit), con PTY propio
 (Linux) y ConPTY propio (Windows).
 
-La terminal ocupa todo el ancho y alto del contenido y está pensada
-para conexiones inestables: la sesión PTY vive en el servidor y
-sobrevive a desconexiones y recargas (misma shell, cwd y programas;
-expira tras 60 min sin cliente). El cliente reconecta solo con
-backoff exponencial, retoma la salida por offset desde un buffer de
-1 MiB sin duplicar ni perder lo generado durante la caída, encola la
-entrada tecleada sin red y la reenvía con secuencia para no
-duplicarla. El flujo SSE lleva ping cada 10 s para detectar
-conexiones muertas y atravesar proxies/túneles que cortan
-conexiones largas. Un punto en la esquina indica el estado.
+La terminal ocupa todo el ancho y alto del contenido, con
+**pestañas persistentes tipo screen**: crear, cerrar, renombrar
+(doble clic o F2) y reordenar arrastrando; atajos Ctrl+Shift+T
+(nueva), Ctrl+Tab / Ctrl+Shift+Tab (cambiar), Alt+1..9 (ir) y
+Ctrl+Shift+W (cerrar), según lo que el navegador deje interceptar.
+Cerrar una pestaña con un proceso corriendo pide confirmación y
+mata la sesión; el botón de lista muestra todas las sesiones
+(conectada, sin cliente, terminada o restaurada, con su proceso,
+desde cuándo y última actividad) para abrirlas o matarlas.
+En escritorio una pestaña se puede **dividir en dos paneles**
+(lado a lado o arriba/abajo, botones en la barra o Alt+Shift+V/H):
+al dividir se elige una sesión existente como segundo panel o una
+terminal nueva, cada uno con su propia sesión persistente y un divisor arrastrable
+para redimensionar (doble clic mitad y mitad; Ctrl+Shift+O cambia
+de panel). La dividida se ve como **grupo** tipo Windows 11: una
+sola pestaña con icono de división y ambos nombres
+(«Terminal 1 | Terminal 2», tooltip con los dos completos). La X
+de un panel (siempre visible) es «Quitar grupo», igual que el
+botón «Quitar grupo» de la barra cuando el grupo está activo:
+devuelve ambas como pestañas sin matar nada ni pedir
+confirmación. La X de la pestaña grupo («Cerrar grupo»)
+cierra el grupo completo, con confirmación que nombra ambas sesiones y sus procesos en
+curso. Renombrar desde el grupo ofrece cuál panel (el enfocado
+preseleccionado). Cada sesión tiene nombre único. La división
+y su proporción se guardan en el servidor y sobreviven recarga y
+reinicio. En móvil no se divide: una
+pestaña dividida se ve de un panel a la vez, con botón para cambiar.
+
+Cada pestaña es una sesión guardada en SQLite (id estable, nombre,
+orden, cwd y scrollback de 1 MiB) cuya shell vive en un proceso
+ayudante desacoplado del principal. Qué sobrevive a qué:
+
+| | Navegador cerrado / red caída | Reinicio de ThowiShell | Apagado de la máquina |
+|---|---|---|---|
+| Linux | El proceso sigue; al volver, misma shell y comando | Igual: el ayudante sigue vivo y se reengancha | El proceso muere; la pestaña vuelve con historial y shell nueva en el mismo cwd, con aviso |
+| Windows | Igual (ConPTY en el ayudante) | Igual si el ayudante no muere con el servicio; si un job object mata todo el árbol, se restaura como en apagado | Igual que Linux; el cwd es el último conocido (no detectable desde fuera en Windows) |
+
+Sin cliente ni actividad durante `TERMINAL_TTL_DAYS` días (defecto
+7, 0 = nunca) la sesión expira y se limpia. El cliente reconecta
+solo con backoff exponencial, retoma la salida por offset sin
+duplicar ni perder lo generado durante la caída, encola la entrada
+tecleada sin red y la reenvía con secuencia para no duplicarla. El
+flujo SSE lleva ping cada 10 s para detectar conexiones muertas y
+atravesar proxies/túneles que cortan conexiones largas. Cada
+pestaña lleva su punto de estado. Ojo: el scrollback guardado puede
+contener lo que la terminal mostró (incluidos secretos impresos);
+vive en la base SQLite y en archivos 0600 dentro de `data/term/`.
 
 ## Capturas
 
@@ -120,13 +157,15 @@ Precedencia de configuración: argumentos > entorno > `.env` > defecto.
 | `PORT` | `8080` | Puerto HTTP. |
 | `APP_URL` | — | URL pública fija, opcional. Si se define, fija el issuer OAuth y valida el Host. Si no, se deriva de cada petición (proxies y dominios no fijos). |
 | `DATA_DIR` | `data` junto al binario | SQLite embebido y datos. Sin configuración de base de datos. |
+| `TERMINAL_TTL_DAYS` | `7` | Días que una sesión de terminal vive sin cliente ni actividad antes de expirar y limpiarse. `0` = nunca expira. |
 | `SHELL_CMD` | bash / PowerShell | Shell de la terminal y de la herramienta `shell`. En Windows: `pwsh` si existe, si no `powershell`, si no `cmd`. En Linux: `bash`, si no `sh`. Acepta ruta con espacios entre comillas y argumentos: `SHELL_CMD="C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo`. |
 
 La `APP_KEY` se genera sola en el primer arranque y queda persistida en
 la base de datos. Nunca se pide.
 
 Argumentos equivalentes: `-user`, `-pass`, `-port`, `-app-url`,
-`-data-dir`, `-env` (ruta del `.env`, defecto `.env`) y `-shell`.
+`-data-dir`, `-env` (ruta del `.env`, defecto `.env`), `-shell` y
+`-terminal-ttl-days`.
 El `.env` se busca primero en la carpeta actual y si no junto al
 binario; los datos viven por defecto en `data` junto al binario.
 

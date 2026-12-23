@@ -1,32 +1,64 @@
 package main
 
-// Terminal resiliente: la sesion PTY vive en el servidor y sobrevive a
-// desconexiones del cliente. Protocolo (SSE + POST, pasa por proxies y
-// tuneles que cortan conexiones largas):
+// Terminal persistente tipo screen, con pestanas: cada pestana es una
+// sesion con id estable guardada en SQLite (nombre, orden, cwd,
+// scrollback de 1 MiB, estado y ultima actividad). La shell vive en un
+// proceso ayudante desacoplado (termhelper.go), asi que:
 //
-//	POST /terminal/sesiones                 {id?,cols,rows} crea o reanuda
-//	GET  /terminal/sesiones/{id}/flujo?desde=N  SSE: evento hola, luego
-//	     datos con id: <offset final> y ping cada 10 s
-//	POST /terminal/sesiones/{id}/entrada    {cliente,seq,data} con dedupe
+//   - Cerrar el navegador o perder la red: el proceso sigue en el
+//     servidor y al volver se reengancha la misma sesion, sin
+//     duplicar pestanas ni procesos.
+//   - Reiniciar ThowiShell sin apagar la maquina: el ayudante sigue
+//     vivo y el principal se reengancha a la misma shell y comando.
+//   - Apagar la maquina (o que el ayudante muera): al volver, la
+//     pestana se restaura con su historial y una shell nueva en el
+//     mismo cwd, con un aviso en la propia terminal.
+//
+// Protocolo (SSE + POST, pasa por proxies y tuneles):
+//
+//	GET  /terminal/sesiones                 lista de pestanas
+//	POST /terminal/sesiones                 {id?,nombre?,cols,rows}
+//	GET  /terminal/sesiones/{id}/flujo?desde=N  SSE con replay
+//	POST /terminal/sesiones/{id}/entrada    {cliente,seq,data}
 //	POST /terminal/sesiones/{id}/tamano     {cols,rows}
-//	POST /terminal/sesiones/{id}/cerrar
+//	POST /terminal/sesiones/{id}/renombrar  {nombre}
+//	POST /terminal/sesiones/{id}/orden      {orden:[ids]}
+//	POST /terminal/sesiones/{id}/reiniciar  shell nueva en la pestana
+//	POST /terminal/sesiones/{id}/cerrar     mata la sesion y la borra
+//	POST /terminal/sesiones/{id}/dividir    {direccion,cols,rows,sesion_id?}
+//	POST /terminal/sesiones/{id}/desdividir panel -> pestana propia
+//	POST /terminal/sesiones/{id}/division   {ratio}
 //
-// La salida lleva offset absoluto de bytes: el servidor guarda el ultimo
-// MiB en un buffer y al reconectar manda solo desde el offset pedido,
-// sin duplicar ni perder lo generado mientras el cliente estaba caido.
-// La entrada lleva secuencia por cliente: un reenvio ya recibido se
-// confirma sin escribirlo dos veces en el PTY. Sin cliente conectado ni
-// actividad durante 60 min la sesion expira y el shell se cierra.
+// Una pestana puede dividirse en dos paneles: dos sesiones del mismo
+// grupo (grupo = id de la primera), panel 0 y 1, con direccion
+// ("v" lado a lado, "h" arriba/abajo) y proporcion guardadas en
+// SQLite. Cada panel es una sesion persistente completa con nombre
+// propio y unico. La X de un panel lo devuelve como pestana arriba
+// (desdividir, sin matar nada); cerrar permanente es la X de la
+// pestana o matar desde la lista de sesiones, y deja al hermano
+// como pestana simple a todo el espacio.
+//
+// La salida lleva offset absoluto de bytes (continua entre shells de
+// una misma pestana): al reconectar se manda solo lo que falta. La
+// entrada lleva secuencia por cliente y los reenvios no se duplican.
+// Sin cliente ni actividad durante TERMINAL_TTL_DAYS (defecto 7) la
+// sesion expira y se limpia.
 
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,74 +69,440 @@ import (
 var terminalJS []byte
 
 const (
-	termBufferBytes = 1 << 20 // replay: ultimo 1 MiB de salida
-	termIdleTimeout = 60 * time.Minute
-	termMaxSessions = 8
+	termBufferBytes = 1 << 20 // replay/scrollback: ultimo 1 MiB
+	termMaxSessions = 16
 	termPingEvery   = 10 * time.Second
+
+	termViva       = "viva"       // ayudante conectado, shell corriendo
+	termTerminada  = "terminada"  // la shell salio; queda el historial
+	termRestaurada = "restaurada" // el proceso anterior murio; shell nueva al abrir
 )
 
 type termSession struct {
-	id   string
-	proc ptyProc
-	done chan struct{}
+	id       string
+	done     chan struct{} // se cierra al borrar la sesion
+	mu       sync.Mutex
+	nombre   string
+	orden    int
+	grupo    string  // pestana a la que pertenece (id del panel 0)
+	panel    int     // 0 o 1 dentro de la pestana
+	division string  // "" simple, "v" lado a lado, "h" arriba/abajo
+	ratio    float64 // fraccion del panel 0 (0.15..0.85)
+	estado   string
+	cwd      string
+	cols     int
+	rows     int
 
-	mu         sync.Mutex
-	buffer     []byte // ultimos termBufferBytes bytes de salida
-	total      int64  // bytes de salida desde el inicio (offset absoluto)
-	subs       map[chan termChunk]struct{}
-	closed     bool
-	lastClient time.Time // ultimo cliente conectado o activo
-	// Dedupe de entrada: ultimo seq aceptado de cada cliente.
-	inputSeq map[string]int64
+	buffer []byte // ultimos termBufferBytes bytes de salida
+	total  int64  // offset absoluto (continua entre shells)
+	base   int64  // total al arrancar el ayudante actual
+	subs   map[chan termChunk]struct{}
+
+	link        *termLink
+	helperAddr  string
+	helperToken string
+	shellPID    int
+	proceso     string
+	ocupado     bool
+
+	created      time.Time
+	lastClient   time.Time
+	lastActivity time.Time
+	dirty        bool // pendiente de volcar a SQLite
+	inputSeq     map[string]int64
 }
 
 type termChunk struct {
-	end  int64 // offset absoluto tras este trozo
+	end  int64
 	data []byte
 }
 
 type termManager struct {
-	shell shellSpec
-	cwd   string
-	mu    sync.Mutex
-	all   map[string]*termSession
-	// Ajustables en pruebas.
-	idleTimeout time.Duration
+	store    *store
+	dataDir  string
+	home     string
+	shellCmd string
+	shell    shellSpec
+	ttl      time.Duration // 0 = sin expiracion
+
+	mu          sync.Mutex
+	all         map[string]*termSession
+	closed      bool // principal apagandose: no tocar estados
 	bufferBytes int
+	// spawnFn es sustituible en pruebas.
+	spawnFn func(s *termSession, cols, rows int) error
 }
 
-func newTermManager(cwd, shellCmd string) *termManager {
-	m := &termManager{shell: resolveShell(shellCmd), cwd: cwd, all: map[string]*termSession{},
-		idleTimeout: termIdleTimeout, bufferBytes: termBufferBytes}
-	go m.reap()
+func newTermManager(st *store, dataDir, home, shellCmd string, ttlDays int) *termManager {
+	m := &termManager{store: st, dataDir: dataDir, home: home, shellCmd: shellCmd,
+		shell: resolveShell(shellCmd), all: map[string]*termSession{},
+		bufferBytes: termBufferBytes}
+	if ttlDays > 0 {
+		m.ttl = time.Duration(ttlDays) * 24 * time.Hour
+	}
+	m.spawnFn = m.spawnHelper
+	m.load()
+	go m.housekeep()
 	return m
 }
 
-// reap cierra sesiones sin cliente ni actividad pasado el timeout. Una
-// sesion con el flujo conectado nunca expira, aunque no teclee.
-func (m *termManager) reap() {
-	for range time.Tick(30 * time.Second) {
-		now := time.Now()
-		m.mu.Lock()
-		var idle []*termSession
-		for id, s := range m.all {
-			s.mu.Lock()
-			if len(s.subs) == 0 && now.Sub(s.lastClient) > m.idleTimeout {
-				idle = append(idle, s)
-				delete(m.all, id)
-			}
-			s.mu.Unlock()
+func (m *termManager) termDir() string { return filepath.Join(m.dataDir, "term") }
+func (m *termManager) scrollPath(id string) string {
+	return filepath.Join(m.termDir(), id+".scroll")
+}
+
+// load recupera las pestanas de SQLite y se reengancha a los
+// ayudantes que sigan vivos (reinicio del principal). Las que no
+// respondan quedan restauradas: historial y cwd, shell nueva al
+// abrirlas.
+func (m *termManager) load() {
+	if m.store == nil {
+		return
+	}
+	rows, err := m.store.db.Query(`SELECT id,name,orden,cwd,estado,created,
+		last_activity,last_client,scrollback,total,offset_base,helper_addr,
+		helper_token,shell_pid,cols,rows,grupo,panel,division,ratio FROM term_sessions ORDER BY orden,panel,id`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	var loaded []*termSession
+	for rows.Next() {
+		s := &termSession{subs: map[chan termChunk]struct{}{},
+			done: make(chan struct{}), inputSeq: map[string]int64{}}
+		var created, lastAct, lastClient int64
+		var scroll []byte
+		if err := rows.Scan(&s.id, &s.nombre, &s.orden, &s.cwd, &s.estado,
+			&created, &lastAct, &lastClient, &scroll, &s.total, &s.base,
+			&s.helperAddr, &s.helperToken, &s.shellPID, &s.cols, &s.rows,
+			&s.grupo, &s.panel, &s.division, &s.ratio); err != nil {
+			continue
 		}
+		if s.grupo == "" {
+			s.grupo = s.id
+		}
+		if s.ratio <= 0 || s.ratio >= 1 {
+			s.ratio = 0.5
+		}
+		s.buffer = scroll
+		s.created = time.Unix(created, 0)
+		s.lastActivity = time.Unix(lastAct, 0)
+		s.lastClient = time.Unix(lastClient, 0)
+		loaded = append(loaded, s)
+	}
+	// Nombres unicos y consistentes en pestanas, paneles y la lista
+	// de sesiones: duplicados viejos (dividir copiaba el nombre) se
+	// renombran al siguiente libre y quedan persistidos.
+	usados := map[string]bool{}
+	for _, s := range loaded {
+		if s.nombre == "" || usados[s.nombre] {
+			s.nombre = nombreUnico(s.nombre, usados)
+			s.dirty = true
+		}
+		usados[s.nombre] = true
+	}
+	for _, s := range loaded {
+		if s.estado == termViva {
+			if err := m.attach(s); err != nil {
+				s.estado = termRestaurada
+				s.dirty = true
+			}
+		}
+		m.mu.Lock()
+		m.all[s.id] = s
 		m.mu.Unlock()
-		for _, s := range idle {
-			s.kill()
+	}
+	for _, s := range loaded {
+		s.mu.Lock()
+		dirty := s.dirty
+		s.mu.Unlock()
+		if dirty {
+			m.persist(s)
 		}
 	}
 }
 
-func (s *termSession) kill() {
-	_ = s.proc.Kill()
-	_ = s.proc.Close()
+// attach conecta con el ayudante de una sesion viva y arranca el pump.
+func (m *termManager) attach(s *termSession) error {
+	s.mu.Lock()
+	addr, token := s.helperAddr, s.helperToken
+	s.mu.Unlock()
+	if addr == "" || token == "" {
+		return fmt.Errorf("sin ayudante registrado")
+	}
+	link, st, replay, err := dialHelper(addr, token)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.link = link
+	s.shellPID = st.PID
+	s.proceso, s.ocupado = st.Proceso, st.Ocupado
+	if st.CWD != "" {
+		s.cwd = st.CWD
+	}
+	if replay != nil {
+		// Historial anterior a esta shell (hasta base) + buffer del
+		// ayudante: ni se pierde lo viejo ni se duplica lo reciente.
+		start := s.total - int64(len(s.buffer))
+		var prefix []byte
+		if start < s.base {
+			prefix = s.buffer[:s.base-start]
+		}
+		s.buffer = append(append([]byte{}, prefix...), replay...)
+		if len(s.buffer) > m.bufferBytes {
+			s.buffer = append([]byte{}, s.buffer[len(s.buffer)-m.bufferBytes:]...)
+		}
+	}
+	s.total = s.base + st.Total
+	if st.Exited {
+		s.estado = termTerminada
+	} else {
+		s.estado = termViva
+	}
+	s.dirty = true
+	s.mu.Unlock()
+	go m.pumpLink(s, link)
+	return nil
+}
+
+// spawnHelper arranca un ayudante nuevo para la sesion (shell nueva
+// en su cwd) y se conecta a el.
+func (m *termManager) spawnHelper(s *termSession, cols, rows int) error {
+	if cols <= 0 {
+		cols = 100
+	}
+	if rows <= 0 {
+		rows = 30
+	}
+	s.mu.Lock()
+	cwd := s.cwd
+	s.mu.Unlock()
+	if cwd == "" {
+		cwd = m.home
+	}
+	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
+		cwd = m.home
+	}
+	if err := os.MkdirAll(m.termDir(), 0o700); err != nil {
+		return err
+	}
+	token := randToken(24)
+	readyPath := filepath.Join(m.termDir(), s.id+".ready")
+	_ = os.Remove(readyPath)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ttlDays := 0
+	if m.ttl > 0 {
+		ttlDays = int(m.ttl / (24 * time.Hour))
+	}
+	cmd := exec.Command(exe, "--term-helper",
+		"--id", s.id, "--cwd", cwd,
+		"--cols", strconv.Itoa(cols), "--rows", strconv.Itoa(rows),
+		"--shell", m.shellCmd, "--ready", readyPath,
+		"--scroll", m.scrollPath(s.id),
+		"--ttl-hours", helperTTLHours(ttlDays))
+	cmd.Env = mergeEnv(baseEnv(false), []string{"THOWISHELL_TERM_TOKEN=" + token})
+	cmd.Stdin = nil
+	if logFile, err := os.OpenFile(filepath.Join(m.termDir(), s.id+".log"),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		cmd.Stdout, cmd.Stderr = logFile, logFile
+		defer logFile.Close()
+	}
+	detachHelper(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// El ayudante es de larga vida: no se le espera; Release evita
+	// que quede zombie cuando salga con el principal aun vivo.
+	_ = cmd.Process.Release()
+	deadline := time.Now().Add(10 * time.Second)
+	var addr string
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(readyPath); err == nil {
+			var ready struct {
+				Addr string `json:"addr"`
+			}
+			if json.Unmarshal(data, &ready) == nil && ready.Addr != "" {
+				addr = ready.Addr
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if addr == "" {
+		return fmt.Errorf("el ayudante de terminal no arranco")
+	}
+	s.mu.Lock()
+	s.helperAddr, s.helperToken = addr, token
+	s.cwd, s.cols, s.rows = cwd, cols, rows
+	s.mu.Unlock()
+	return m.attach(s)
+}
+
+// pumpLink traslada la salida del ayudante al buffer, a los clientes
+// SSE y a SQLite (via dirty). Si el enlace cae sin fin de shell, la
+// sesion queda restaurada: el proceso anterior se perdio.
+func (m *termManager) pumpLink(s *termSession, link *termLink) {
+	for {
+		tipo, payload, err := readTermFrame(link.conn)
+		if err != nil {
+			m.mu.Lock()
+			closed := m.closed
+			m.mu.Unlock()
+			if closed {
+				return
+			}
+			s.mu.Lock()
+			if s.link == link {
+				s.link = nil
+				if s.estado == termViva {
+					s.estado = termRestaurada
+				}
+				s.dirty = true
+				m.closeSubsLocked(s)
+			}
+			s.mu.Unlock()
+			m.persist(s)
+			return
+		}
+		switch tipo {
+		case 'D':
+			if len(payload) < 8 {
+				continue
+			}
+			data := payload[8:]
+			s.mu.Lock()
+			s.total = s.base + int64(binary.BigEndian.Uint64(payload))
+			s.buffer = append(s.buffer, data...)
+			if len(s.buffer) > m.bufferBytes {
+				s.buffer = append([]byte{}, s.buffer[len(s.buffer)-m.bufferBytes:]...)
+			}
+			s.lastActivity = time.Now()
+			s.dirty = true
+			c := termChunk{end: s.total, data: append([]byte{}, data...)}
+			for ch := range s.subs {
+				select {
+				case ch <- c:
+				default: // suscriptor lento: se corta y reconecta
+					delete(s.subs, ch)
+					close(ch)
+				}
+			}
+			s.mu.Unlock()
+		case 'S':
+			var st helperStatus
+			if json.Unmarshal(payload, &st) == nil {
+				s.mu.Lock()
+				s.proceso, s.ocupado, s.shellPID = st.Proceso, st.Ocupado, st.PID
+				if st.CWD != "" && st.CWD != s.cwd {
+					s.cwd = st.CWD
+					s.dirty = true
+				}
+				s.mu.Unlock()
+			}
+		case 'E':
+			s.mu.Lock()
+			s.estado = termTerminada
+			s.ocupado = false
+			s.dirty = true
+			m.closeSubsLocked(s)
+			s.mu.Unlock()
+			m.persist(s)
+		}
+	}
+}
+
+func (m *termManager) closeSubsLocked(s *termSession) {
+	for ch := range s.subs {
+		delete(s.subs, ch)
+		close(ch)
+	}
+}
+
+// appendNotice deja un aviso en el historial de la pestana (visible
+// al reenganchar) y lo reparte a los clientes conectados.
+func (m *termManager) appendNotice(s *termSession, texto string) {
+	aviso := []byte("\r\n\x1b[38;5;244m— " + texto + " —\x1b[0m\r\n")
+	s.mu.Lock()
+	s.total += int64(len(aviso))
+	s.buffer = append(s.buffer, aviso...)
+	if len(s.buffer) > m.bufferBytes {
+		s.buffer = append([]byte{}, s.buffer[len(s.buffer)-m.bufferBytes:]...)
+	}
+	s.dirty = true
+	c := termChunk{end: s.total, data: aviso}
+	for ch := range s.subs {
+		select {
+		case ch <- c:
+		default:
+			delete(s.subs, ch)
+			close(ch)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// ensureLive deja la sesion con shell corriendo: si estaba restaurada
+// (apagon o ayudante muerto) rescata el scrollback del ayudante si es
+// mas nuevo que el de SQLite, avisa y arranca shell nueva en el cwd.
+func (m *termManager) ensureLive(s *termSession, cols, rows int) error {
+	s.mu.Lock()
+	viva := s.link != nil && s.estado == termViva
+	estado := s.estado
+	s.mu.Unlock()
+	if viva {
+		return nil
+	}
+	if estado == termTerminada {
+		return fmt.Errorf("sesion terminada")
+	}
+	if buffer, total, ok := readScrollFile(m.scrollPath(s.id)); ok {
+		s.mu.Lock()
+		if s.base+total > s.total {
+			s.buffer = buffer
+			s.total = s.base + total
+		}
+		s.mu.Unlock()
+	}
+	m.appendNotice(s, "sesion restaurada: el proceso anterior termino, shell nueva")
+	s.mu.Lock()
+	s.base = s.total
+	s.estado = termViva
+	s.dirty = true
+	s.mu.Unlock()
+	if err := m.spawnFn(s, cols, rows); err != nil {
+		s.mu.Lock()
+		s.estado = termRestaurada
+		s.dirty = true
+		s.mu.Unlock()
+		m.persist(s)
+		return err
+	}
+	m.persist(s)
+	return nil
+}
+
+// shutdown suelta los enlaces con los ayudantes sin matar ninguna
+// shell: es lo que pasa al reiniciar ThowiShell. Al volver, load()
+// se reengancha a los mismos ayudantes.
+func (m *termManager) shutdown() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	for _, s := range m.list() {
+		s.mu.Lock()
+		link := s.link
+		s.link = nil
+		s.dirty = true
+		s.mu.Unlock()
+		m.persist(s)
+		if link != nil {
+			link.close()
+		}
+	}
 }
 
 func (m *termManager) get(id string) *termSession {
@@ -113,82 +511,205 @@ func (m *termManager) get(id string) *termSession {
 	return m.all[id]
 }
 
-func (m *termManager) create(cols, rows int) (*termSession, error) {
+func (m *termManager) list() []*termSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*termSession, 0, len(m.all))
+	for _, s := range m.all {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].orden != out[j].orden {
+			return out[i].orden < out[j].orden
+		}
+		return out[i].created.Before(out[j].created)
+	})
+	return out
+}
+
+// siguienteNombreTerminal: el primer «Terminal N» libre.
+func siguienteNombreTerminal(usados map[string]bool) string {
+	for i := 1; ; i++ {
+		n := "Terminal " + strconv.Itoa(i)
+		if !usados[n] {
+			return n
+		}
+	}
+}
+
+// nombreUnico deja el nombre libre frente a usados: vacio o un
+// «Terminal N» duplicado pasa al siguiente libre; un nombre propio
+// duplicado recibe sufijo numerico.
+func nombreUnico(nombre string, usados map[string]bool) string {
+	if nombre == "" {
+		return siguienteNombreTerminal(usados)
+	}
+	if !usados[nombre] {
+		return nombre
+	}
+	if strings.HasPrefix(nombre, "Terminal ") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(nombre, "Terminal ")); err == nil {
+			return siguienteNombreTerminal(usados)
+		}
+	}
+	for i := 2; ; i++ {
+		c := nombre + " " + strconv.Itoa(i)
+		if !usados[c] {
+			return c
+		}
+	}
+}
+
+// nombreUnicoPara resuelve el nombre contra las sesiones vivas,
+// excluyendo la propia (renombrar sin cambiar no se renombra solo).
+func (m *termManager) nombreUnicoPara(nombre, excluir string) string {
+	usados := map[string]bool{}
+	for _, o := range m.list() {
+		if o.id == excluir {
+			continue
+		}
+		o.mu.Lock()
+		usados[o.nombre] = true
+		o.mu.Unlock()
+	}
+	return nombreUnico(nombre, usados)
+}
+
+// create abre una pestana nueva con su shell y la persiste.
+func (m *termManager) create(nombre string, cols, rows int) (*termSession, error) {
 	m.mu.Lock()
 	if len(m.all) >= termMaxSessions {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("limite de sesiones alcanzado")
+		return nil, fmt.Errorf("limite de pestanas alcanzado (%d)", termMaxSessions)
+	}
+	orden := 0
+	for _, s := range m.all {
+		if s.orden >= orden {
+			orden = s.orden + 1
+		}
 	}
 	m.mu.Unlock()
-	if cols <= 0 {
-		cols = 100
-	}
-	if rows <= 0 {
-		rows = 30
-	}
-	proc, err := startPTY(m.shell, m.cwd, baseEnv(true), cols, rows)
-	if err != nil {
-		return nil, err
-	}
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		_ = proc.Kill()
-		_ = proc.Close()
 		return nil, err
 	}
-	s := &termSession{id: hex.EncodeToString(raw), proc: proc,
-		done: make(chan struct{}), subs: map[chan termChunk]struct{}{},
-		lastClient: time.Now(), inputSeq: map[string]int64{}}
+	nombre = m.nombreUnicoPara(nombre, "")
+	now := time.Now()
+	id := hex.EncodeToString(raw)
+	s := &termSession{id: id, grupo: id, ratio: 0.5, nombre: nombre, orden: orden,
+		estado: termViva, cwd: m.home, cols: cols, rows: rows,
+		subs: map[chan termChunk]struct{}{}, done: make(chan struct{}),
+		created: now, lastClient: now, lastActivity: now,
+		inputSeq: map[string]int64{}, dirty: true}
 	m.mu.Lock()
 	m.all[s.id] = s
 	m.mu.Unlock()
-	go m.pump(s)
+	if err := m.spawnFn(s, cols, rows); err != nil {
+		m.mu.Lock()
+		delete(m.all, s.id)
+		m.mu.Unlock()
+		return nil, err
+	}
+	m.persist(s)
 	return s, nil
 }
 
-func (m *termManager) pump(s *termSession) {
-	go func() {
-		_ = s.proc.Wait()
-		s.proc.finish()
-	}()
-	buf := make([]byte, 8192)
-	for {
-		n, err := s.proc.Read(buf)
-		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-			s.mu.Lock()
-			s.total += int64(n)
-			s.buffer = append(s.buffer, chunk...)
-			if len(s.buffer) > m.bufferBytes {
-				s.buffer = append([]byte{}, s.buffer[len(s.buffer)-m.bufferBytes:]...)
-			}
-			c := termChunk{end: s.total, data: chunk}
-			for ch := range s.subs {
-				select {
-				case ch <- c:
-				default: // suscriptor lento: se corta, reconecta con offset
-					delete(s.subs, ch)
-					close(ch)
-				}
-			}
-			s.mu.Unlock()
-		}
-		if err != nil {
-			break
-		}
-	}
-	s.mu.Lock()
-	s.closed = true
-	for ch := range s.subs {
-		delete(s.subs, ch)
-		close(ch)
-	}
-	s.mu.Unlock()
-	close(s.done)
+// killSession mata el ayudante/shell, borra la fila y sus archivos.
+func (m *termManager) killSession(s *termSession) {
 	m.mu.Lock()
 	delete(m.all, s.id)
+	var superviviente *termSession
+	for _, o := range m.all {
+		if o.grupo == s.grupo && o.id != s.id {
+			superviviente = o
+		}
+	}
 	m.mu.Unlock()
+	if superviviente != nil {
+		// Cerrar un panel deja el otro a todo el espacio.
+		superviviente.mu.Lock()
+		superviviente.grupo = superviviente.id
+		superviviente.panel = 0
+		superviviente.division = ""
+		superviviente.ratio = 0.5
+		superviviente.dirty = true
+		superviviente.mu.Unlock()
+		m.persist(superviviente)
+	}
+	s.mu.Lock()
+	link, addr, token := s.link, s.helperAddr, s.helperToken
+	s.link = nil
+	m.closeSubsLocked(s)
+	s.mu.Unlock()
+	close(s.done)
+	if link != nil {
+		_ = link.send('K', nil)
+		link.close()
+	} else if addr != "" && token != "" {
+		if l, _, _, err := dialHelper(addr, token); err == nil {
+			_ = l.send('K', nil)
+			l.close()
+		}
+	}
+	if m.store != nil {
+		_, _ = m.store.db.Exec(`DELETE FROM term_sessions WHERE id=?`, s.id)
+	}
+	for _, suf := range []string{".scroll", ".ready", ".log"} {
+		_ = os.Remove(filepath.Join(m.termDir(), s.id+suf))
+	}
+}
+
+// persist vuelca la sesion a SQLite (upsert completo).
+func (m *termManager) persist(s *termSession) {
+	if m.store == nil {
+		return
+	}
+	s.mu.Lock()
+	s.dirty = false
+	args := []any{s.id, s.nombre, s.orden, s.cwd, s.estado, s.created.Unix(),
+		s.lastActivity.Unix(), s.lastClient.Unix(), append([]byte{}, s.buffer...),
+		s.total, s.base, s.helperAddr, s.helperToken, s.shellPID, s.cols, s.rows,
+		s.grupo, s.panel, s.division, s.ratio}
+	s.mu.Unlock()
+	_, _ = m.store.db.Exec(`INSERT INTO term_sessions
+		(id,name,orden,cwd,estado,created,last_activity,last_client,scrollback,
+		 total,offset_base,helper_addr,helper_token,shell_pid,cols,rows,
+		 grupo,panel,division,ratio)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET name=excluded.name, orden=excluded.orden,
+		 cwd=excluded.cwd, estado=excluded.estado,
+		 last_activity=excluded.last_activity, last_client=excluded.last_client,
+		 scrollback=excluded.scrollback, total=excluded.total,
+		 offset_base=excluded.offset_base, helper_addr=excluded.helper_addr,
+		 helper_token=excluded.helper_token, shell_pid=excluded.shell_pid,
+		 cols=excluded.cols, rows=excluded.rows, grupo=excluded.grupo,
+		 panel=excluded.panel, division=excluded.division, ratio=excluded.ratio`, args...)
+}
+
+// housekeep: vuelca lo sucio cada segundo, pide estado a los
+// ayudantes (proceso en primer plano y cwd al dia) y expira sesiones
+// sin cliente ni actividad pasado el TTL.
+func (m *termManager) housekeep() {
+	for range time.Tick(time.Second) {
+		now := time.Now()
+		for _, s := range m.list() {
+			s.mu.Lock()
+			dirty, link := s.dirty, s.link
+			expired := m.ttl > 0 && len(s.subs) == 0 &&
+				now.Sub(s.lastClient) > m.ttl && now.Sub(s.lastActivity) > m.ttl
+			s.mu.Unlock()
+			if expired {
+				m.killSession(s)
+				continue
+			}
+			if link != nil {
+				_ = link.send('S', nil)
+			}
+			if dirty {
+				m.persist(s)
+			}
+		}
+	}
 }
 
 func (s *termSession) touch() {
@@ -197,47 +718,116 @@ func (s *termSession) touch() {
 	s.mu.Unlock()
 }
 
+type termInfo struct {
+	ID              string  `json:"id"`
+	Nombre          string  `json:"nombre"`
+	Orden           int     `json:"orden"`
+	Estado          string  `json:"estado"`
+	Conectada       bool    `json:"conectada"`
+	Proceso         string  `json:"proceso"`
+	Ocupado         bool    `json:"ocupado"`
+	PID             int     `json:"pid"`
+	CWD             string  `json:"cwd"`
+	Creada          int64   `json:"creada"`
+	UltimaActividad int64   `json:"ultima_actividad"`
+	Cols            int     `json:"cols"`
+	Rows            int     `json:"rows"`
+	Grupo           string  `json:"grupo"`
+	Panel           int     `json:"panel"`
+	Division        string  `json:"division"`
+	Ratio           float64 `json:"ratio"`
+}
+
+func (s *termSession) info() termInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	proceso := s.proceso
+	if proceso == "" && s.estado == termViva {
+		proceso = "shell"
+	}
+	return termInfo{ID: s.id, Nombre: s.nombre, Orden: s.orden, Estado: s.estado,
+		Conectada: len(s.subs) > 0, Proceso: proceso, Ocupado: s.ocupado,
+		PID: s.shellPID, CWD: s.cwd, Creada: s.created.Unix(),
+		UltimaActividad: s.lastActivity.Unix(), Cols: s.cols, Rows: s.rows,
+		Grupo: s.grupo, Panel: s.panel, Division: s.division, Ratio: s.ratio}
+}
+
 func writeTermJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// createOrResume: reanuda la sesion del cliente si sigue viva (misma
-// shell, cwd y programas); si no, crea una nueva.
+func (m *termManager) listSessions(w http.ResponseWriter, r *http.Request) {
+	infos := []termInfo{}
+	for _, s := range m.list() {
+		infos = append(infos, s.info())
+	}
+	writeTermJSON(w, http.StatusOK, map[string]any{"sesiones": infos})
+}
+
+// createOrResume: con id conocido reengancha la misma pestana (y la
+// restaura si el proceso anterior murio); sin id crea una nueva.
 func (m *termManager) createOrResume(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID   string `json:"id"`
-		Cols int    `json:"cols"`
-		Rows int    `json:"rows"`
+		ID     string `json:"id"`
+		Nombre string `json:"nombre"`
+		Cols   int    `json:"cols"`
+		Rows   int    `json:"rows"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 	if body.ID != "" {
 		if s := m.get(body.ID); s != nil {
 			s.touch()
-			if body.Cols > 0 && body.Rows > 0 {
-				_ = s.proc.Resize(body.Cols, body.Rows)
+			s.mu.Lock()
+			restaurada := s.estado == termRestaurada
+			s.mu.Unlock()
+			if err := m.ensureLive(s, body.Cols, body.Rows); err != nil &&
+				s.info().Estado != termTerminada {
+				writeTermJSON(w, http.StatusInternalServerError,
+					map[string]string{"error": err.Error()})
+				return
 			}
-			writeTermJSON(w, http.StatusOK, map[string]any{"id": s.id, "resumed": true})
+			if body.Cols > 0 && body.Rows > 0 {
+				m.resizeSession(s, body.Cols, body.Rows)
+			}
+			info := s.info()
+			writeTermJSON(w, http.StatusOK, map[string]any{
+				"id": s.id, "resumed": true, "restaurada": restaurada,
+				"estado": info.Estado, "nombre": info.Nombre})
 			return
 		}
 	}
-	s, err := m.create(body.Cols, body.Rows)
+	s, err := m.create(strings.TrimSpace(body.Nombre), body.Cols, body.Rows)
 	if err != nil {
 		writeTermJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeTermJSON(w, http.StatusCreated, map[string]any{"id": s.id, "resumed": false})
+	writeTermJSON(w, http.StatusCreated, map[string]any{
+		"id": s.id, "resumed": false, "estado": termViva, "nombre": s.nombre})
 }
 
-// stream: SSE con replay desde offset, datos en vivo con id=offset y
-// ping periodico para detectar conexiones muertas y atravesar proxies.
+func (m *termManager) resizeSession(s *termSession, cols, rows int) {
+	s.mu.Lock()
+	s.cols, s.rows = cols, rows
+	link := s.link
+	s.mu.Unlock()
+	if link != nil {
+		payload := make([]byte, 4)
+		binary.BigEndian.PutUint16(payload, uint16(cols))
+		binary.BigEndian.PutUint16(payload[2:], uint16(rows))
+		_ = link.send('R', payload)
+	}
+}
+
+// stream: SSE con replay desde offset, datos en vivo y ping.
 func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 	s := m.get(r.PathValue("id"))
 	if s == nil {
 		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
 		return
 	}
+	_ = m.ensureLive(s, 0, 0) // restaurada: shell nueva al abrir
 	desde := int64(-1)
 	if v := r.URL.Query().Get("desde"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
@@ -252,8 +842,8 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan termChunk, 128)
 	s.mu.Lock()
 	replay, start, total, truncado := s.replayLocked(desde)
-	closed := s.closed
-	if !closed {
+	estado := s.estado
+	if estado == termViva {
 		s.subs[ch] = struct{}{}
 	}
 	s.lastClient = time.Now()
@@ -264,7 +854,8 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 			delete(s.subs, ch)
 			close(ch)
 		}
-		s.lastClient = time.Now() // el timeout corre desde la desconexion
+		s.lastClient = time.Now() // el TTL corre desde la desconexion
+		s.dirty = true
 		s.mu.Unlock()
 	}()
 	flusher, ok := w.(http.Flusher)
@@ -277,8 +868,6 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	rc := http.NewResponseController(w)
 	send := func(format string, args ...any) bool {
-		// Deadline corto: una conexion muerta se detecta al escribir,
-		// no se queda colgada minutos en redes malas.
 		_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		if _, err := fmt.Fprintf(w, format, args...); err != nil {
 			return false
@@ -287,7 +876,8 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	hola, _ := json.Marshal(map[string]any{
-		"desde": start, "total": total, "truncado": truncado, "cerrada": closed,
+		"desde": start, "total": total, "truncado": truncado,
+		"cerrada": estado == termTerminada, "estado": estado,
 	})
 	if !send("event: hola\ndata: %s\n\n", hola) {
 		return
@@ -297,7 +887,7 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if closed {
+	if estado != termViva {
 		send("event: end\ndata: {}\n\n")
 		return
 	}
@@ -307,18 +897,20 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.done:
+			send("event: end\ndata: {}\n\n")
+			return
 		case <-ping.C:
 			if !send(": ping\n\nevent: ping\ndata: {}\n\n") {
 				return
 			}
 		case c, ok := <-ch:
 			if !ok {
-				// Shell terminada o suscriptor cortado por lento. Si la
-				// sesion sigue viva, el cliente reconecta con offset.
-				select {
-				case <-s.done:
+				// Shell terminada, sesion borrada o enlace caido.
+				// Solo terminada/borrada es fin; si el ayudante se
+				// perdio, el cliente reconecta y se restaura.
+				if s.info().Estado == termTerminada || m.get(s.id) == nil {
 					send("event: end\ndata: {}\n\n")
-				default:
 				}
 				return
 			}
@@ -345,8 +937,7 @@ func (s *termSession) replayLocked(desde int64) (data []byte, start, total int64
 	return append([]byte{}, s.buffer[desde-start:]...), desde, total, false
 }
 
-// input: teclas con secuencia por cliente. Un reenvio con seq ya
-// aceptado se confirma sin duplicar en el PTY.
+// input: teclas con secuencia por cliente, sin duplicar reenvios.
 func (m *termManager) input(w http.ResponseWriter, r *http.Request) {
 	s := m.get(r.PathValue("id"))
 	if s == nil {
@@ -367,8 +958,13 @@ func (m *termManager) input(w http.ResponseWriter, r *http.Request) {
 		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "data no es base64"})
 		return
 	}
+	if err := m.ensureLive(s, 0, 0); err != nil {
+		writeTermJSON(w, http.StatusGone, map[string]string{"error": "sesion cerrada"})
+		return
+	}
 	s.mu.Lock()
 	s.lastClient = time.Now()
+	s.lastActivity = time.Now()
 	if body.Cliente != "" && body.Seq > 0 {
 		if body.Seq <= s.inputSeq[body.Cliente] {
 			s.mu.Unlock()
@@ -377,13 +973,9 @@ func (m *termManager) input(w http.ResponseWriter, r *http.Request) {
 		}
 		s.inputSeq[body.Cliente] = body.Seq
 	}
-	closed := s.closed
+	link := s.link
 	s.mu.Unlock()
-	if closed {
-		writeTermJSON(w, http.StatusGone, map[string]string{"error": "sesion cerrada"})
-		return
-	}
-	if _, err := s.proc.Write(raw); err != nil {
+	if link == nil || link.send('I', raw) != nil {
 		writeTermJSON(w, http.StatusGone, map[string]string{"error": "sesion cerrada"})
 		return
 	}
@@ -406,19 +998,340 @@ func (m *termManager) resize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touch()
-	_ = s.proc.Resize(body.Cols, body.Rows)
+	m.resizeSession(s, body.Cols, body.Rows)
 	writeTermJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (m *termManager) rename(w http.ResponseWriter, r *http.Request) {
+	s := m.get(r.PathValue("id"))
+	if s == nil {
+		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
+		return
+	}
+	var body struct {
+		Nombre string `json:"nombre"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	nombre := strings.TrimSpace(body.Nombre)
+	if nombre == "" || len(nombre) > 60 {
+		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "nombre invalido"})
+		return
+	}
+	nombre = m.nombreUnicoPara(nombre, s.id)
+	s.mu.Lock()
+	s.nombre = nombre
+	s.dirty = true
+	s.mu.Unlock()
+	m.persist(s)
+	writeTermJSON(w, http.StatusOK, s.info())
+}
+
+// reorder guarda el orden de las pestanas tal como lo manda el cliente.
+func (m *termManager) reorder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Orden []string `json:"orden"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil {
+		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "cuerpo invalido"})
+		return
+	}
+	for i, id := range body.Orden {
+		for _, s := range m.list() {
+			if s.grupo != id && s.id != id {
+				continue
+			}
+			s.mu.Lock()
+			s.orden = i
+			s.dirty = true
+			s.mu.Unlock()
+			m.persist(s)
+		}
+	}
+	writeTermJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// restart: shell nueva en la misma pestana, conservando historial.
+func (m *termManager) restart(w http.ResponseWriter, r *http.Request) {
+	s := m.get(r.PathValue("id"))
+	if s == nil {
+		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
+		return
+	}
+	var body struct {
+		Cols int `json:"cols"`
+		Rows int `json:"rows"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	s.mu.Lock()
+	link, addr, token := s.link, s.helperAddr, s.helperToken
+	s.link = nil
+	s.mu.Unlock()
+	if link != nil {
+		_ = link.send('K', nil)
+		link.close()
+	} else if addr != "" && token != "" {
+		if l, _, _, err := dialHelper(addr, token); err == nil {
+			_ = l.send('K', nil)
+			l.close()
+		}
+	}
+	// La shell vieja puede soltar salida un instante; el aviso y la
+	// base nueva dejan el offset continuo y sin mezcla.
+	time.Sleep(150 * time.Millisecond)
+	m.appendNotice(s, "shell nueva")
+	s.mu.Lock()
+	s.base = s.total
+	s.estado = termViva
+	s.dirty = true
+	s.mu.Unlock()
+	if err := m.spawnFn(s, body.Cols, body.Rows); err != nil {
+		s.mu.Lock()
+		s.estado = termRestaurada
+		s.mu.Unlock()
+		m.persist(s)
+		writeTermJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.touch()
+	m.persist(s)
+	writeTermJSON(w, http.StatusOK, s.info())
+}
+
+// close mata la sesion y borra la pestana (cerrar pestana o matar
+// desde la lista de sesiones).
 func (m *termManager) close(w http.ResponseWriter, r *http.Request) {
 	s := m.get(r.PathValue("id"))
 	if s == nil {
 		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
 		return
 	}
+	m.killSession(s)
+	writeTermJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// dividir parte la pestana de la sesion en dos paneles: con
+// sesion_id mueve esa sesion existente (pestana simple) como panel
+// 1 sin tocar su proceso; sin sesion_id crea la segunda sesion
+// (mismo grupo y cwd); si ya estaba dividida, solo cambia la
+// direccion. Devuelve la sesion del panel nuevo.
+func (m *termManager) dividir(w http.ResponseWriter, r *http.Request) {
+	s := m.get(r.PathValue("id"))
+	if s == nil {
+		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
+		return
+	}
+	var body struct {
+		Direccion string `json:"direccion"`
+		Cols      int    `json:"cols"`
+		Rows      int    `json:"rows"`
+		SesionID  string `json:"sesion_id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
+	if body.Direccion != "v" && body.Direccion != "h" {
+		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "direccion invalida"})
+		return
+	}
+	var hermano *termSession
+	for _, o := range m.list() {
+		if o.grupo == s.grupo && o.id != s.id {
+			hermano = o
+		}
+	}
+	if hermano != nil {
+		if body.SesionID != "" && body.SesionID != hermano.id {
+			writeTermJSON(w, http.StatusConflict, map[string]string{"error": "la pestana ya esta dividida"})
+			return
+		}
+		for _, o := range []*termSession{s, hermano} {
+			o.mu.Lock()
+			o.division = body.Direccion
+			o.dirty = true
+			o.mu.Unlock()
+			m.persist(o)
+		}
+		writeTermJSON(w, http.StatusOK, hermano.info())
+		return
+	}
+	if body.SesionID != "" {
+		otra := m.get(body.SesionID)
+		if otra == nil {
+			writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
+			return
+		}
+		otra.mu.Lock()
+		elegible := otra.id != s.id && otra.grupo == otra.id && otra.division == ""
+		otra.mu.Unlock()
+		if !elegible {
+			writeTermJSON(w, http.StatusConflict, map[string]string{"error": "esa sesion no puede ser el segundo panel"})
+			return
+		}
+		s.mu.Lock()
+		orden := s.orden
+		s.division = body.Direccion
+		s.ratio = 0.5
+		s.dirty = true
+		s.mu.Unlock()
+		otra.mu.Lock()
+		otra.grupo = s.grupo
+		otra.panel = 1
+		otra.division = body.Direccion
+		otra.ratio = 0.5
+		otra.orden = orden
+		otra.lastClient = time.Now()
+		otra.dirty = true
+		otra.mu.Unlock()
+		m.persist(s)
+		m.persist(otra)
+		writeTermJSON(w, http.StatusOK, otra.info())
+		return
+	}
 	m.mu.Lock()
-	delete(m.all, s.id)
+	if len(m.all) >= termMaxSessions {
+		m.mu.Unlock()
+		writeTermJSON(w, http.StatusConflict, map[string]string{"error": "limite de sesiones alcanzado"})
+		return
+	}
 	m.mu.Unlock()
-	s.kill()
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		writeTermJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	orden, cwd := s.orden, s.cwd
+	s.mu.Unlock()
+	// El panel nuevo es una sesion propia: nombre unico, no copia
+	// el de la pestana dividida.
+	nombre := m.nombreUnicoPara("", "")
+	now := time.Now()
+	nueva := &termSession{id: hex.EncodeToString(raw), grupo: s.grupo, panel: 1,
+		division: body.Direccion, ratio: 0.5, nombre: nombre, orden: orden,
+		estado: termViva, cwd: cwd, cols: body.Cols, rows: body.Rows,
+		subs: map[chan termChunk]struct{}{}, done: make(chan struct{}),
+		created: now, lastClient: now, lastActivity: now,
+		inputSeq: map[string]int64{}, dirty: true}
+	m.mu.Lock()
+	m.all[nueva.id] = nueva
+	m.mu.Unlock()
+	if err := m.spawnFn(nueva, body.Cols, body.Rows); err != nil {
+		m.mu.Lock()
+		delete(m.all, nueva.id)
+		m.mu.Unlock()
+		writeTermJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.division = body.Direccion
+	s.ratio = 0.5
+	s.dirty = true
+	s.mu.Unlock()
+	m.persist(s)
+	m.persist(nueva)
+	writeTermJSON(w, http.StatusCreated, nueva.info())
+}
+
+// desdividir devuelve el panel como pestana propia arriba, justo
+// despues de la pestana dividida, sin matar la sesion ni su
+// proceso: el hermano queda como pestana simple. Cerrar permanente
+// sigue siendo /cerrar (X de la pestana o lista de sesiones).
+func (m *termManager) desdividir(w http.ResponseWriter, r *http.Request) {
+	s := m.get(r.PathValue("id"))
+	if s == nil {
+		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
+		return
+	}
+	var hermano *termSession
+	for _, o := range m.list() {
+		if o.grupo == s.grupo && o.id != s.id {
+			hermano = o
+		}
+	}
+	if hermano == nil {
+		writeTermJSON(w, http.StatusOK, s.info())
+		return
+	}
+	// Orden nuevo de pestanas: las dos sesiones en el orden visual
+	// de los paneles (panel 0 primero, sea cual sea el devuelto) en
+	// el sitio de la dividida, y el resto detras, renumerando para
+	// que no queden ordenes repetidos.
+	primero, segundo := hermano, s
+	if s.panel == 0 {
+		primero, segundo = s, hermano
+	}
+	secuencia := []string{}
+	vistos := map[string]bool{}
+	for _, o := range m.list() {
+		if o.grupo == s.grupo {
+			if !vistos[primero.id] {
+				secuencia = append(secuencia, primero.id, segundo.id)
+				vistos[primero.id] = true
+				vistos[segundo.id] = true
+			}
+			continue
+		}
+		if !vistos[o.grupo] {
+			secuencia = append(secuencia, o.grupo)
+			vistos[o.grupo] = true
+		}
+	}
+	nuevoOrden := map[string]int{}
+	for i, gid := range secuencia {
+		nuevoOrden[gid] = i
+	}
+	for _, o := range m.list() {
+		gid := o.grupo
+		propia := o == s || o == hermano
+		if propia {
+			gid = o.id
+		}
+		o.mu.Lock()
+		cambiado := o.orden != nuevoOrden[gid]
+		o.orden = nuevoOrden[gid]
+		if propia {
+			o.grupo = o.id
+			o.panel = 0
+			o.division = ""
+			o.ratio = 0.5
+			cambiado = true
+		}
+		if o == s {
+			o.lastClient = time.Now()
+		}
+		if cambiado {
+			o.dirty = true
+		}
+		o.mu.Unlock()
+		if cambiado {
+			m.persist(o)
+		}
+	}
+	writeTermJSON(w, http.StatusOK, s.info())
+}
+
+// division guarda la proporcion entre paneles (arrastre del divisor).
+func (m *termManager) division(w http.ResponseWriter, r *http.Request) {
+	s := m.get(r.PathValue("id"))
+	if s == nil {
+		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
+		return
+	}
+	var body struct {
+		Ratio float64 `json:"ratio"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil ||
+		body.Ratio < 0.15 || body.Ratio > 0.85 {
+		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "ratio invalido"})
+		return
+	}
+	for _, o := range m.list() {
+		if o.grupo != s.grupo {
+			continue
+		}
+		o.mu.Lock()
+		o.ratio = body.Ratio
+		o.dirty = true
+		o.mu.Unlock()
+		m.persist(o)
+	}
 	writeTermJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

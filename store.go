@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY, path TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, fails INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT 0, blocked_until INTEGER NOT NULL DEFAULT 0, level INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS processes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '', pid INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, exit_code INTEGER, started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, elevated INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS taste_global (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS term_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, orden INTEGER NOT NULL DEFAULT 0, cwd TEXT NOT NULL DEFAULT '', estado TEXT NOT NULL DEFAULT 'viva', created INTEGER NOT NULL, last_activity INTEGER NOT NULL, last_client INTEGER NOT NULL, scrollback BLOB, total INTEGER NOT NULL DEFAULT 0, offset_base INTEGER NOT NULL DEFAULT 0, helper_addr TEXT NOT NULL DEFAULT '', helper_token TEXT NOT NULL DEFAULT '', shell_pid INTEGER NOT NULL DEFAULT 0, cols INTEGER NOT NULL DEFAULT 100, rows INTEGER NOT NULL DEFAULT 30, grupo TEXT NOT NULL DEFAULT '', panel INTEGER NOT NULL DEFAULT 0, division TEXT NOT NULL DEFAULT '', ratio REAL NOT NULL DEFAULT 0.5);
 CREATE TABLE IF NOT EXISTS tunnels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, port INTEGER NOT NULL, proxy TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', desired INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
 `
 
@@ -91,6 +92,14 @@ func openStore(path string) (*store, error) {
 	// cliente y autorizada desde su registro, sin perder tokens.
 	_, _ = db.Exec(`UPDATE oauth_clients SET conn_name=COALESCE(name,'') WHERE conn_name=''`)
 	_, _ = db.Exec(`UPDATE oauth_clients SET authorized=created WHERE authorized=0 AND EXISTS(SELECT 1 FROM oauth_tokens WHERE client_id=oauth_clients.client_id)`)
+	for _, col := range []string{
+		"grupo TEXT NOT NULL DEFAULT ''",
+		"panel INTEGER NOT NULL DEFAULT 0",
+		"division TEXT NOT NULL DEFAULT ''",
+		"ratio REAL NOT NULL DEFAULT 0.5",
+	} {
+		_, _ = db.Exec("ALTER TABLE term_sessions ADD COLUMN " + col)
+	}
 	for _, col := range []string{
 		"fill_token_hash TEXT NOT NULL DEFAULT ''",
 		"fill_expires INTEGER NOT NULL DEFAULT 0",

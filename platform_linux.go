@@ -72,7 +72,13 @@ func (p *linuxPTY) Read(b []byte) (int, error)  { return p.master.Read(b) }
 func (p *linuxPTY) Write(b []byte) (int, error) { return p.master.Write(b) }
 func (p *linuxPTY) Resize(cols, rows int) error { return setWinsize(p.master, cols, rows) }
 func (p *linuxPTY) Wait() error                 { return p.cmd.Wait() }
-func (p *linuxPTY) finish()                     {}
+func (p *linuxPTY) Pid() int {
+	if p.cmd.Process == nil {
+		return 0
+	}
+	return p.cmd.Process.Pid
+}
+func (p *linuxPTY) finish() {}
 
 func (p *linuxPTY) Kill() error {
 	if p.cmd.Process == nil {

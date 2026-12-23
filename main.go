@@ -189,6 +189,18 @@ func main() {
 }
 
 func run(args []string) error {
+	if handled, err := maybeRunAsService(args); handled {
+		return err
+	}
+	if wantsInstall(args) {
+		return runInstallCommand(args)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runCtx(ctx, args)
+}
+
+func runCtx(ctx context.Context, args []string) error {
 	cfg, err := loadConfig(args)
 	if err != nil {
 		return err
@@ -237,8 +249,6 @@ func run(args []string) error {
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)

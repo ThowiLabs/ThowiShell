@@ -53,6 +53,50 @@ conexiones largas. Un punto en la esquina indica el estado.
   <img src="docs/capturas/login-oscuro.webp" alt="Pantalla de inicio de sesion de ThowiShell" width="720">
 </p>
 
+## Instalar como servicio
+
+El propio binario se instala como servicio del sistema. En Linux en
+`/opt/thowishell/`, detectando el gestor: systemd (Debian, Ubuntu),
+OpenRC (Alpine), runit o SysV. Requiere root. Crea un usuario de
+servicio `thowishell` sin login (la terminal y `shell` corren como
+ese usuario; usa `shell` elevado para root), deja `data/` con
+permisos 700 y `.env` con 600, habilita el arranque al boot y deja
+el servicio corriendo.
+
+```bash
+sudo ./thowishell --install --user=Yahir --pass='tu-clave' --port=8080
+sudo ./thowishell --install --app-url=https://tu-dominio --env TRUST_PROXY=auto
+sudo ./thowishell --install --dry-run   # ver que haria, sin tocar nada
+```
+
+En Windows se instala como servicio de Windows (SCM, arranque
+automático) en `C:\Program Files\ThowiShell\`, con datos y `.env`
+ahí y permisos restringidos a Administradores, SYSTEM y la cuenta
+del servicio. Requiere una terminal como administrador:
+
+```powershell
+.\thowishell.exe --install --user=Yahir --pass="tu-clave" --port=8080
+.\thowishell.exe --install --dry-run
+```
+
+Los argumentos son los mismos del arranque (`--user`, `--pass`,
+`--port`, `--app-url`, `--shell`, `--trust-proxy`) y se escriben en
+el `.env` de la instalación; `--env CLAVE=valor` es repetible para
+cualquier otra variable. Volver a ejecutar `--install` actualiza:
+detiene el servicio, reemplaza el binario conservando datos y
+`.env` (los parametros pasados actualizan solo esas claves) y
+arranca; si el nuevo no responde, restaura el binario anterior.
+
+```bash
+sudo ./thowishell --remove            # quita servicio y binario, conserva .env y datos
+sudo ./thowishell --remove --purge    # borra TODO lo instalado (pide escribir BORRAR)
+sudo ./thowishell --remove --purge --yes
+```
+
+En Windows igual con `thowishell.exe` desde una terminal como
+administrador. `--purge` elimina tambien el taste global, tokens y
+secretos: es irreversible.
+
 ## Arranque
 
 ```bash

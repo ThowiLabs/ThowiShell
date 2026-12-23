@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGE
 CREATE TABLE IF NOT EXISTS mcp_tokens (id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, last_used INTEGER);
 CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, name TEXT, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_codes (code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client_id TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client_id TEXT NOT NULL, expires INTEGER NOT NULL, last_used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS secrets (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', ciphertext TEXT NOT NULL DEFAULT '', nonce TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, fill_token_hash TEXT NOT NULL DEFAULT '', fill_expires INTEGER NOT NULL DEFAULT 0, fill_tunnel_id INTEGER NOT NULL DEFAULT 0, wrapped INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (id INTEGER PRIMARY KEY, path TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL, tunnel_id INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]', answer TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0, tunnel_id INTEGER NOT NULL DEFAULT 0);
@@ -82,6 +82,7 @@ func openStore(path string) (*store, error) {
 		return nil, err
 	}
 	// Columnas anadidas despues: en BD viejas no existen aun.
+	_, _ = db.Exec("ALTER TABLE oauth_tokens ADD COLUMN last_used INTEGER NOT NULL DEFAULT 0") // BD viejas
 	for _, col := range []string{
 		"fill_token_hash TEXT NOT NULL DEFAULT ''",
 		"fill_expires INTEGER NOT NULL DEFAULT 0",
@@ -267,9 +268,13 @@ func (s *store) validBearer(tok string) bool {
 			return true
 		}
 	}
-	var exp int64
-	if err := s.db.QueryRow(`SELECT expires FROM oauth_tokens WHERE token_hash=? AND kind='access'`, h).Scan(&exp); err != nil {
+	// Access token OAuth: registra el ultimo uso (clientes conectados
+	// del dashboard) solo si sigue vigente.
+	res, err = s.db.Exec(`UPDATE oauth_tokens SET last_used=? WHERE token_hash=? AND kind='access' AND expires>?`,
+		time.Now().Unix(), h, time.Now().Unix())
+	if err != nil {
 		return false
 	}
-	return time.Now().Unix() < exp
+	n, _ := res.RowsAffected()
+	return n > 0
 }

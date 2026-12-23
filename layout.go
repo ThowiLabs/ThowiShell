@@ -93,16 +93,16 @@ type navItem struct {
 
 func (a *app) nav(r *http.Request) string {
 	items := []navItem{
-		{Href: "/", Icon: iconTerm, Label: "Terminal"},
+		{Href: "/", Icon: iconGauge, Label: "Dashboard"},
+		{Href: "/terminal", Icon: iconTerm, Label: "Terminal"},
 		{Href: "/tokens", Icon: iconKey, Label: "Tokens"},
 		{Href: "/tunnels", Icon: iconGlobe, Label: "Tuneles"},
 		{Href: "/secrets", Icon: iconLock, Label: "Secretos"},
 		{Href: "/downloads", Icon: iconDownload, Label: "Descargas"},
 		{Href: "/processes", Icon: iconProcess, Label: "Procesos"},
-		{Href: "/metrics", Icon: iconGauge, Label: "Metricas"},
 		{Href: "/connect", Icon: iconPlug, Label: "Conectar"},
 	}
-	title := "Terminal"
+	title := "Dashboard"
 	for i := range items {
 		if r.URL.Path == items[i].Href {
 			items[i].Active = true

@@ -1,4 +1,4 @@
-/* ThowiShell · metrics.js */
+/* ThowiShell · dashboard.js: metricas en vivo y tarjetas de totales. */
 (function(){
 function gb(n){return (n/1e9).toFixed(1)+' GB'}
 function pct(u,t){return t>0?u/t*100:0}
@@ -15,8 +15,15 @@ x.lineTo(W,H);x.lineTo(W-(vals.length-1)*step,H);x.closePath();
 x.fillStyle=cs.getPropertyValue('--primary-container');x.globalAlpha=.55;x.fill();x.globalAlpha=1;}
 function uptime(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
 return 'Activo '+(d>0?d+'d ':'')+h+'h '+m+'m';}
-function tick(){fetch('/metrics.json').then(function(r){return r.json()}).then(function(d){
-var ms=d.muestras;if(!ms.length)return;var last=ms[ms.length-1];
+function totales(t){if(!t)return;
+function set(id,v,sub){document.getElementById('t-'+id).textContent=v;document.getElementById('s-'+id).textContent=sub;}
+set('tokens',t.tokens,t.tokens_activos+' usados en la ultima hora');
+set('tuneles',t.tuneles,t.tuneles_activos+' activos');
+set('procesos',t.procesos_corriendo,t.procesos+' en total');
+set('clientes',t.clientes,'en la ultima hora · '+t.clientes_autorizados+' autorizados');}
+function tick(){fetch('/dashboard.json').then(function(r){return r.json()}).then(function(d){
+totales(d.totales);
+var ms=d.muestras;if(!ms||!ms.length)return;var last=ms[ms.length-1];
 document.getElementById('m-cpu').textContent=last.cpu_pct.toFixed(1)+'%';
 document.getElementById('d-cpu').textContent=d.cpu_nucleos+' nucleos'+(last.carga1?' · carga '+last.carga1.toFixed(2):'');
 draw('g-cpu',ms.map(function(m){return m.cpu_pct}));

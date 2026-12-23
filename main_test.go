@@ -82,15 +82,61 @@ func TestLoginYTerminalAuth(t *testing.T) {
 		t.Fatal("sin sesion debe ir al login")
 	}
 	c := loginClient(t, srv)
+	// Tras login, la raiz es el Dashboard (ya no la terminal).
 	resp, _ = c.Get(srv.URL + "/")
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(body), `id="term" data-csrf=`) ||
-		!strings.Contains(string(body), "terminal.js?v=") ||
+	if !strings.Contains(string(body), "<h1>Dashboard</h1>") ||
+		!strings.Contains(string(body), `id="t-clientes"`) ||
+		!strings.Contains(string(body), "dashboard.js?v=") ||
 		!strings.Contains(string(body), "app.css?v=") ||
 		!strings.Contains(string(body), "app.js?v=") ||
 		strings.Contains(string(body), "<style>") {
-		t.Fatal("la pagina principal debe montar la terminal")
+		t.Fatal("la pagina principal debe ser el dashboard")
+	}
+	resp, _ = c.Get(srv.URL + "/terminal")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), `id="term" data-csrf=`) ||
+		!strings.Contains(string(body), "terminal.js?v=") {
+		t.Fatal("/terminal debe montar la terminal")
+	}
+}
+
+func TestDashboardTotales(t *testing.T) {
+	a, srv := testApp(t)
+	tok, err := a.store.createMCPToken("prueba")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.store.validBearer(tok) {
+		t.Fatal("token recien creado debe validar y registrar uso")
+	}
+	// Cliente OAuth con access token vigente y usado.
+	now := time.Now().Unix()
+	_, _ = a.store.db.Exec(`INSERT INTO oauth_tokens(token_hash,kind,client_id,expires) VALUES(?,?,?,?)`,
+		hashToken("oauth-prueba"), "access", "cliente-1", now+3600)
+	if !a.store.validBearer("oauth-prueba") {
+		t.Fatal("access token OAuth debe validar")
+	}
+	_, _ = a.store.db.Exec(`INSERT INTO processes(name,command,pid,status,started) VALUES('p','sleep 5',123,'corriendo',?)`, now)
+	_, _ = a.store.db.Exec(`INSERT INTO tunnels(name,port,proxy,desired,created) VALUES('t',9999,'x',0,?)`, now)
+	c := loginClient(t, srv)
+	resp, err := c.Get(srv.URL + "/dashboard.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var d struct {
+		Totales dashboardTotals `json:"totales"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+		t.Fatal(err)
+	}
+	tot := d.Totales
+	if tot.Tokens != 1 || tot.TokensActivos != 1 || tot.Tuneles != 1 || tot.TunelesActivos != 0 ||
+		tot.Procesos != 1 || tot.ProcesosCorriendo != 1 || tot.Clientes != 2 || tot.ClientesAutorizados != 2 {
+		t.Fatalf("totales inesperados: %+v", tot)
 	}
 }
 

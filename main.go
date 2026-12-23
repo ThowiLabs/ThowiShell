@@ -260,13 +260,21 @@ func run(args []string) error {
 	return nil
 }
 
+// redirectHome: /dashboard y el viejo /metrics llevan a la raiz,
+// que es el Dashboard.
+func redirectHome(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (a *app) routes() http.Handler {
 	mux := http.NewServeMux()
 	// Panel
 	mux.HandleFunc("GET /login", a.loginPage)
 	mux.HandleFunc("POST /login", a.login)
 	mux.HandleFunc("POST /logout", a.requireAuth(a.logout))
-	mux.HandleFunc("GET /{$}", a.requireAuth(a.terminalPage))
+	mux.HandleFunc("GET /{$}", a.requireAuth(a.dashboardPage))
+	mux.HandleFunc("GET /dashboard", a.requireAuth(redirectHome))
+	mux.HandleFunc("GET /terminal", a.requireAuth(a.terminalPage))
 	mux.HandleFunc("GET /tokens", a.requireAuth(a.tokensPage))
 	mux.HandleFunc("POST /tokens", a.requireAuth(a.createToken))
 	mux.HandleFunc("POST /tokens/{id}/revoke", a.requireAuth(a.revokeToken))
@@ -290,8 +298,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /processes/{id}/stop", a.requireAuth(a.stopProcessHandler))
 	mux.HandleFunc("POST /processes/{id}/remove", a.requireAuth(a.removeProcessHandler))
 	mux.HandleFunc("GET /processes/{id}/logs", a.requireAuth(a.processLogsHandler))
-	mux.HandleFunc("GET /metrics", a.requireAuth(a.metricsPage))
-	mux.HandleFunc("GET /metrics.json", a.requireAuth(a.metricsJSON))
+	mux.HandleFunc("GET /metrics", a.requireAuth(redirectHome)) // compat: ahora es Dashboard
+	mux.HandleFunc("GET /dashboard.json", a.requireAuth(a.dashboardJSON))
+	mux.HandleFunc("GET /metrics.json", a.requireAuth(a.dashboardJSON)) // alias
 	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))
 	mux.HandleFunc("POST /tunnels/{id}/{action}", a.requireAuth(a.tunnelAction))

@@ -147,7 +147,7 @@ Herramientas (30): `list`, `read`, `write`, `edit`, `apply_patch`,
   dispositivos, librerías y torch, con pistas si no se detecta. No
   falla sin GPU.
 
-## Procesos en segundo plano y metricas
+## Procesos en segundo plano y dashboard
 
 `process_start` arranca un comando que sigue corriendo tras la llamada
 y tras desconexiones (servidor, entrenamiento, watcher), con
@@ -162,8 +162,13 @@ exit_code -1. Los terminados se limpian a las 24 h. En el panel, la
 seccion **Procesos** lista, inicia (boton + modal), muestra logs en
 vivo y detiene con confirmacion.
 
-La seccion **Metricas** del panel muestra CPU, RAM, disco y GPU (si
-`nvidia-smi` responde) en vivo, con historial corto y mini graficas.
+El **Dashboard** es la pantalla de inicio tras el login (la terminal
+vive en `/terminal`): muestra CPU, RAM, disco y GPU (si
+`nvidia-smi` responde) en vivo, con historial corto y mini graficas,
+y debajo los totales de tokens, tuneles, procesos y clientes
+conectados (credenciales MCP usadas en la ultima hora; OAuth
+agrupado por cliente). `/metrics` redirige al Dashboard por
+compatibilidad.
 Linux lee `/proc/stat`, `/proc/meminfo`, `statfs` y `/proc/uptime`;
 Windows usa `GetSystemTimes`, `GlobalMemoryStatusEx`,
 `GetDiskFreeSpaceEx` y `GetTickCount64`. `system_info` incluye los

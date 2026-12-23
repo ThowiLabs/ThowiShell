@@ -48,8 +48,8 @@ var appCSS []byte
 //go:embed assets/app.js
 var appJS []byte
 
-//go:embed assets/metrics.js
-var metricsJS []byte
+//go:embed assets/dashboard.js
+var dashboardJS []byte
 
 //go:embed assets/processes.js
 var processesJS []byte
@@ -82,7 +82,7 @@ func init() {
 	add("terminal.js", terminalJS, "text/javascript; charset=utf-8")
 	add("app.css", appCSS, "text/css; charset=utf-8")
 	add("app.js", appJS, "text/javascript; charset=utf-8")
-	add("metrics.js", metricsJS, "text/javascript; charset=utf-8")
+	add("dashboard.js", dashboardJS, "text/javascript; charset=utf-8")
 	add("processes.js", processesJS, "text/javascript; charset=utf-8")
 }
 

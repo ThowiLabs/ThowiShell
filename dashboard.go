@@ -1,10 +1,11 @@
 package main
 
-// Metricas en vivo del panel: un muestreador en el servidor toma una
-// muestra cada 2 s (CPU %, RAM, disco, carga, uptime y GPU si
+// Dashboard (inicio tras login): un muestreador en el servidor toma
+// una muestra cada 2 s (CPU %, RAM, disco, carga, uptime y GPU si
 // nvidia-smi responde) y guarda las ultimas 60 en memoria. La pagina
-// /metrics las pide por polling ligero y dibuja mini graficas canvas
-// propias, sin librerias externas.
+// pide /dashboard.json por polling ligero, dibuja mini graficas
+// canvas propias y actualiza las tarjetas de totales (tokens,
+// tuneles, procesos y clientes conectados), sin librerias externas.
 
 import (
 	"encoding/json"
@@ -156,20 +157,67 @@ func (a *app) metricsLines() []string {
 	return lines
 }
 
-func (a *app) metricsJSON(w http.ResponseWriter, r *http.Request) {
+// dashboardTotals: conteos reales de la BD y del gestor de tuneles.
+// Clientes conectados = credenciales MCP usadas en la ultima hora:
+// tokens del panel (por token) y clientes OAuth (agrupados por
+// client_id, ultimo uso registrado en validBearer). Autorizados =
+// tokens del panel + clientes OAuth con algun token vigente.
+type dashboardTotals struct {
+	Tokens              int `json:"tokens"`
+	TokensActivos       int `json:"tokens_activos"`
+	Tuneles             int `json:"tuneles"`
+	TunelesActivos      int `json:"tuneles_activos"`
+	Procesos            int `json:"procesos"`
+	ProcesosCorriendo   int `json:"procesos_corriendo"`
+	Clientes            int `json:"clientes"`
+	ClientesAutorizados int `json:"clientes_autorizados"`
+}
+
+func (a *app) dashboardTotals() dashboardTotals {
+	var t dashboardTotals
+	now := time.Now().Unix()
+	cut := now - 3600
+	count := func(q string, args ...any) int {
+		var n int
+		_ = a.store.db.QueryRow(q, args...).Scan(&n)
+		return n
+	}
+	t.Tokens = count(`SELECT COUNT(*) FROM mcp_tokens`)
+	t.TokensActivos = count(`SELECT COUNT(*) FROM mcp_tokens WHERE last_used>=?`, cut)
+	for _, tun := range a.tm().list() {
+		t.Tuneles++
+		if tun.Status == "activo" {
+			t.TunelesActivos++
+		}
+	}
+	t.Procesos = count(`SELECT COUNT(*) FROM processes`)
+	t.ProcesosCorriendo = count(`SELECT COUNT(*) FROM processes WHERE status='corriendo'`)
+	oauthActivos := count(`SELECT COUNT(DISTINCT client_id) FROM oauth_tokens WHERE kind='access' AND last_used>=?`, cut)
+	oauthVigentes := count(`SELECT COUNT(DISTINCT client_id) FROM oauth_tokens WHERE expires>?`, now)
+	t.Clientes = t.TokensActivos + oauthActivos
+	t.ClientesAutorizados = t.Tokens + oauthVigentes
+	return t
+}
+
+func (a *app) dashboardJSON(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	var muestras []metricsSample
+	if a.metrics != nil {
+		muestras = a.metrics.snapshot()
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"cpu_nucleos": runtime.NumCPU(),
-		"muestras":    a.metrics.snapshot(),
+		"muestras":    muestras,
+		"totales":     a.dashboardTotals(),
 	})
 }
 
-func (a *app) metricsPage(w http.ResponseWriter, r *http.Request) {
+func (a *app) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(a.pageHead(r, "Metricas") + a.nav(r) + `<main>` +
-		`<div class="page-head"><h1>Metricas</h1><span class="muted" id="m-uptime"></span></div>` +
+	b.WriteString(a.pageHead(r, "Dashboard") + a.nav(r) + `<main>` +
+		`<div class="page-head"><h1>Dashboard</h1><span class="muted" id="m-uptime"></span></div>` +
 		`<div class="metrics-grid">`)
 	card := func(id, label string) {
 		b.WriteString(`<div class="card metric"><div class="metric-head"><span>` + label + `</span>` +
@@ -183,7 +231,19 @@ func (a *app) metricsPage(w http.ResponseWriter, r *http.Request) {
 	b.WriteString(`<div class="card metric" id="card-gpu" hidden><div class="metric-head"><span id="m-gpu-name">GPU</span>` +
 		`<strong id="m-gpu">—</strong></div>` +
 		`<canvas id="g-gpu" width="520" height="110" aria-label="Historial de GPU"></canvas>` +
-		`<div class="muted" id="d-gpu"></div></div>`)
-	b.WriteString(`</div><script src="` + assetURL("metrics.js") + `"></script></main></body></html>`)
+		`<div class="muted" id="d-gpu"></div></div></div>`)
+	// Tarjetas de totales: clic lleva a su seccion; dashboard.js las
+	// actualiza con el mismo polling.
+	b.WriteString(`<div class="totals-grid">`)
+	total := func(href, icon, id, label string) {
+		b.WriteString(`<a class="card total" href="` + href + `"><span class="total-icon">` + icon +
+			`</span><span class="total-body"><span class="total-label">` + label +
+			`</span><strong id="t-` + id + `">—</strong><span class="muted" id="s-` + id + `"></span></span></a>`)
+	}
+	total("/tokens", iconKey, "tokens", "Tokens")
+	total("/tunnels", iconGlobe, "tuneles", "Tuneles")
+	total("/processes", iconProcess, "procesos", "Procesos")
+	total("/connect", iconPlug, "clientes", "Clientes conectados")
+	b.WriteString(`</div><script src="` + assetURL("dashboard.js") + `"></script></main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))
 }

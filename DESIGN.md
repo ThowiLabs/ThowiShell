@@ -267,10 +267,20 @@ claro y oscuro.
   `--success-bg`, terminado neutro con exit code), iniciar solo con
   botón + modal, logs en modal que se actualiza solo, detener y
   eliminar con `confirmButton`.
-- **Métricas**: tarjetas en rejilla (CPU, RAM, disco y GPU si hay)
-  con valor grande, detalle corto y mini gráfica canvas propia con
-  tokens (`--primary` sobre `--primary-container`); se actualiza
-  cada 2 s sin recargar. Sin librerías externas ni base64.
+- **Dashboard** (inicio tras login y raíz `/`; la terminal vive en
+  `/terminal`): arriba las métricas en tarjetas en rejilla (CPU,
+  RAM, disco y GPU si hay) con valor grande, detalle corto y mini
+  gráfica canvas propia con tokens (`--primary` sobre
+  `--primary-container`); debajo, rectángulos de totales (tokens,
+  túneles, procesos y clientes conectados) con icono en
+  `--primary-container`, número grande y detalle corto; clic lleva
+  a su sección. Todo se actualiza cada 2 s sin recargar con el
+  mismo polling (`/dashboard.json`). Sin librerías externas ni
+  base64. **Clientes conectados** = credenciales MCP usadas en la
+  última hora (tokens del panel por token; OAuth agrupado por
+  cliente, último uso registrado al autenticar); el detalle muestra
+  también el total autorizado (tokens del panel + clientes OAuth
+  con token vigente).
 - La versión del binario se muestra discreta al pie del sidebar
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
 
@@ -287,7 +297,7 @@ claro y oscuro.
 - `assets/app.css`: todo el CSS del panel. `assets/app.js`: tema,
   sidebar redimensionable, modales, confirmaciones y copiar.
   JS por pagina solo si hace falta: `assets/terminal.js`,
-  `assets/metrics.js`, `assets/processes.js`.
+  `assets/dashboard.js`, `assets/processes.js`.
 - Todo se sirve desde `/assets/...` con `go:embed`, hash en la URL
   (`?v=`) y cache immutable. Sin base64. El binario sigue estatico.
 - Regla: nada de CSS/JS incrustado en paginas ni textos gigantes en

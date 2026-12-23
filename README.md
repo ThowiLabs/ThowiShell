@@ -1,15 +1,30 @@
-# ThowiShell
+<p align="center">
+  <img src="assets/logo.png" alt="ThowiShell: gatito morado en una concha abrazando una terminal" width="220">
+</p>
 
-Terminal web + servidor MCP en un solo binario Go, en Linux y
-Windows. Pensado para contenedores y VMs: todo corre con los
+<h1 align="center">ThowiShell</h1>
+
+<p align="center">
+  Terminal web resiliente + servidor MCP en un solo binario Go,
+  para Linux y Windows.
+</p>
+
+**ThowiShell** es una terminal web que sobrevive a conexiones
+inestables y un servidor MCP (Model Context Protocol) para que
+agentes de IA como Claude, Codex o Muse trabajen directo en tu
+máquina: comandos, archivos, parches, túneles, GPU/CUDA, secretos
+cifrados y enlaces de descarga. En Windows usa ConPTY con
+PowerShell; en Linux, PTY con bash. Acceso por login con Argon2id,
+tokens Bearer u OAuth 2.1 con PKCE. Panel Material 3 claro/oscuro,
+sin CDN: todo va embebido en un binario 100% estático. Pensado para contenedores y VMs: todo corre con los
 privilegios del proceso (root en Linux; en Windows, el usuario que
 lo lanza, administrador si se ejecuta como tal) y quien se
 autentica tiene permiso absoluto. No hay scopes ni niveles de permiso; el único scope
 nominal OAuth es `root`.
 
 Usa xterm.js y `design` de
-[thowikit](https://github.com/ThowiLabs/thowikit), con PTY propio.
-Sin CDN: todos los assets van embebidos.
+[thowikit](https://github.com/ThowiLabs/thowikit), con PTY propio
+(Linux) y ConPTY propio (Windows).
 
 La terminal ocupa todo el ancho y alto del contenido y está pensada
 para conexiones inestables: la sesión PTY vive en el servidor y

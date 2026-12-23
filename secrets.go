@@ -378,7 +378,7 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 	secrets := a.listSecrets()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Secretos") + a.nav(r) + `<main>` +
+	b.WriteString(a.pageHead(r, "Secretos") + a.nav(r) + `<main>` +
 		`<div class="page-head"><h1>Secretos</h1>` +
 		`<button class="btn" type="button" data-open-modal="modal-secreto-nuevo">` + iconPlus + `Nuevo secreto</button></div>`)
 	if errMsg != "" {
@@ -606,11 +606,11 @@ func (a *app) fillBaseURL(secretID int64) (string, error) {
 	return base, nil
 }
 
-func fillPage(w http.ResponseWriter, status int, body string) {
+func (a *app) fillPage(w http.ResponseWriter, r *http.Request, status int, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(pageHead("Secreto") +
+	_, _ = w.Write([]byte(a.pageHead(r, "Secreto") +
 		`<main class="login">` + publicHead() + `<div class="card">` + body +
 		`</div></main></body></html>`))
 }
@@ -623,7 +623,7 @@ func (a *app) renderFill(w http.ResponseWriter, r *http.Request, errMsg string) 
 	token := r.PathValue("token")
 	row, fillExpires, ok := a.secretByFillToken(token)
 	if !ok {
-		fillPage(w, http.StatusGone, `<h2>`+iconLock+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
+		a.fillPage(w, r, http.StatusGone, `<h2>`+iconLock+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
 		return
 	}
 	var b strings.Builder
@@ -644,20 +644,20 @@ func (a *app) renderFill(w http.ResponseWriter, r *http.Request, errMsg string) 
 		`<label>Nombre de variable</label><input name="name" value="` + html.EscapeString(row.Name) + `" required>` +
 		`<label>Valor</label><input name="value" type="password" autocomplete="off" required autofocus>` +
 		`<button class="btn" type="submit" style="width:100%;justify-content:center">` + iconKey + `Guardar</button></form>`)
-	fillPage(w, http.StatusOK, b.String())
+	a.fillPage(w, r, http.StatusOK, b.String())
 }
 
 func (a *app) fillSecretSubmit(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	if _, _, ok := a.secretByFillToken(token); !ok {
-		fillPage(w, http.StatusGone, `<h2>`+iconLock+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
+		a.fillPage(w, r, http.StatusGone, `<h2>`+iconLock+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
 		return
 	}
 	if _, err := a.fillSecret(token, strings.TrimSpace(r.FormValue("name")), r.FormValue("value")); err != nil {
 		a.renderFill(w, r, err.Error())
 		return
 	}
-	fillPage(w, http.StatusOK, `<h2>`+iconLock+` Guardado</h2><p class="muted">El secreto quedo guardado cifrado. Ya puedes cerrar esta pagina.</p>`)
+	a.fillPage(w, r, http.StatusOK, `<h2>`+iconLock+` Guardado</h2><p class="muted">El secreto quedo guardado cifrado. Ya puedes cerrar esta pagina.</p>`)
 }
 
 func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {

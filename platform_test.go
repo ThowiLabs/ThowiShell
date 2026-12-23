@@ -55,6 +55,21 @@ func TestMergeEnvSinDuplicados(t *testing.T) {
 }
 
 func TestSQLiteDSN(t *testing.T) {
+	// Casos exactos: la ruta Windows debe llevar tres barras y la
+	// unidad dentro de la ruta, nunca como autoridad (file://C:/...
+	// es el bug "invalid uri authority: C:" reportado en Windows).
+	cases := map[string]string{
+		`C:\Users\Admin\Downloads\data\thowishell.db`: "file:///C:/Users/Admin/Downloads/data/thowishell.db?_pragma=busy_timeout%285000%29&_pragma=journal_mode%28WAL%29",
+		`C:\Users\Admin\Mis datos á\thowishell.db`:    "file:///C:/Users/Admin/Mis%20datos%20%C3%A1/thowishell.db?_pragma=busy_timeout%285000%29&_pragma=journal_mode%28WAL%29",
+		"/workdir/thowishell/data/thowishell.db":      "file:///workdir/thowishell/data/thowishell.db?_pragma=busy_timeout%285000%29&_pragma=journal_mode%28WAL%29",
+		"/workdir/data con espacios/thowishell.db":    "file:///workdir/data%20con%20espacios/thowishell.db?_pragma=busy_timeout%285000%29&_pragma=journal_mode%28WAL%29",
+		`\\servidor\recurso\thowishell.db`:            "file://servidor/recurso/thowishell.db?_pragma=busy_timeout%285000%29&_pragma=journal_mode%28WAL%29",
+	}
+	for in, want := range cases {
+		if got := sqliteURI(strings.ReplaceAll(in, "\\", "/")); got != want {
+			t.Errorf("sqliteURI(%q)\n got: %s\nwant: %s", in, got, want)
+		}
+	}
 	dsn := sqliteDSN("data con espacios/thowishell.db")
 	if !strings.HasPrefix(dsn, "file:///") || !strings.Contains(dsn, "data%20con%20espacios") ||
 		!strings.Contains(dsn, "_pragma=journal_mode%28WAL%29") {

@@ -76,11 +76,11 @@ func (a *app) acquirePublicBase(name string) (string, int64, error) {
 	return strings.TrimSuffix(t.URL, "/"), t.ID, nil
 }
 
-func linkPage(w http.ResponseWriter, status int, title, body string) {
+func (a *app) linkPage(w http.ResponseWriter, r *http.Request, status int, title, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(pageHead(title) +
+	_, _ = w.Write([]byte(a.pageHead(r, title) +
 		`<main class="login">` + publicHead() + `<div class="card">` + body +
 		`</div></main></body></html>`))
 }
@@ -195,7 +195,7 @@ func (a *app) uploadByToken(token string) (uploadRow, bool) {
 func (a *app) uploadPage(w http.ResponseWriter, r *http.Request) {
 	row, ok := a.uploadByToken(r.PathValue("token"))
 	if !ok {
-		linkPage(w, http.StatusGone, "Subida", `<h2>`+iconUpload+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
+		a.linkPage(w, r, http.StatusGone, "Subida", `<h2>`+iconUpload+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
 		return
 	}
 	body := `<h2>` + iconUpload + ` Subir archivo</h2>`
@@ -207,23 +207,23 @@ func (a *app) uploadPage(w http.ResponseWriter, r *http.Request) {
 		`<form method="post" enctype="multipart/form-data" action="/upload/` + html.EscapeString(r.PathValue("token")) + `">` +
 		`<label>Archivo</label><input type="file" name="file" required>` +
 		`<button class="btn" type="submit" style="width:100%;justify-content:center">` + iconUpload + `Subir</button></form>`
-	linkPage(w, http.StatusOK, "Subida", body)
+	a.linkPage(w, r, http.StatusOK, "Subida", body)
 }
 
 func (a *app) uploadSubmit(w http.ResponseWriter, r *http.Request) {
 	row, ok := a.uploadByToken(r.PathValue("token"))
 	if !ok {
-		linkPage(w, http.StatusGone, "Subida", `<h2>`+iconUpload+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
+		a.linkPage(w, r, http.StatusGone, "Subida", `<h2>`+iconUpload+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
 		return
 	}
 	size, err := a.receiveUpload(r, row.Path)
 	if err != nil {
-		linkPage(w, http.StatusBadRequest, "Subida", `<h2>`+iconUpload+` Error</h2><div class="err">`+html.EscapeString(err.Error())+`</div>`)
+		a.linkPage(w, r, http.StatusBadRequest, "Subida", `<h2>`+iconUpload+` Error</h2><div class="err">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
 	_, _ = a.store.db.Exec(`UPDATE uploads SET status='guardado',token_hash='',size=?,tunnel_id=0 WHERE id=?`, size, row.ID)
 	a.scheduleTunnelRemove(row.TunnelID)
-	linkPage(w, http.StatusOK, "Subida", `<h2>`+iconUpload+` Guardado</h2><p class="muted">Archivo guardado en <code>`+
+	a.linkPage(w, r, http.StatusOK, "Subida", `<h2>`+iconUpload+` Guardado</h2><p class="muted">Archivo guardado en <code>`+
 		html.EscapeString(row.Path)+`</code> (`+strconv.FormatInt(size, 10)+` bytes). Ya puedes cerrar esta pagina.</p>`)
 }
 
@@ -371,7 +371,7 @@ func (a *app) questionByToken(token string) (questionRow, bool) {
 func (a *app) questionPage(w http.ResponseWriter, r *http.Request) {
 	row, ok := a.questionByToken(r.PathValue("token"))
 	if !ok {
-		linkPage(w, http.StatusGone, "Pregunta", `<h2>`+iconQuestion+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se respondio. Pide uno nuevo.</p>`)
+		a.linkPage(w, r, http.StatusGone, "Pregunta", `<h2>`+iconQuestion+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se respondio. Pide uno nuevo.</p>`)
 		return
 	}
 	var b strings.Builder
@@ -386,13 +386,13 @@ func (a *app) questionPage(w http.ResponseWriter, r *http.Request) {
 		`<label>Respuesta</label><input name="answer" required autofocus>` +
 		`<button class="btn" type="submit" style="width:100%;justify-content:center">Responder</button></form>` +
 		`<p class="muted">Enlace valido hasta ` + time.Unix(row.Expires, 0).Format("15:04") + `</p>`)
-	linkPage(w, http.StatusOK, "Pregunta", b.String())
+	a.linkPage(w, r, http.StatusOK, "Pregunta", b.String())
 }
 
 func (a *app) questionSubmit(w http.ResponseWriter, r *http.Request) {
 	row, ok := a.questionByToken(r.PathValue("token"))
 	if !ok {
-		linkPage(w, http.StatusGone, "Pregunta", `<h2>`+iconQuestion+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se respondio. Pide uno nuevo.</p>`)
+		a.linkPage(w, r, http.StatusGone, "Pregunta", `<h2>`+iconQuestion+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se respondio. Pide uno nuevo.</p>`)
 		return
 	}
 	answer := strings.TrimSpace(r.FormValue("answer"))
@@ -403,7 +403,7 @@ func (a *app) questionSubmit(w http.ResponseWriter, r *http.Request) {
 	_, _ = a.store.db.Exec(`UPDATE questions SET status='respondido',answer=?,answered=?,token_hash='',tunnel_id=0 WHERE id=?`,
 		answer, time.Now().Unix(), row.ID)
 	a.scheduleTunnelRemove(row.TunnelID)
-	linkPage(w, http.StatusOK, "Pregunta", `<h2>`+iconQuestion+` Gracias</h2><p class="muted">Respuesta guardada. Ya puedes cerrar esta pagina.</p>`)
+	a.linkPage(w, r, http.StatusOK, "Pregunta", `<h2>`+iconQuestion+` Gracias</h2><p class="muted">Respuesta guardada. Ya puedes cerrar esta pagina.</p>`)
 }
 
 // --- descargas ---
@@ -583,18 +583,18 @@ func (a *app) downloadServe(w http.ResponseWriter, r *http.Request) {
 		hashToken(token)).Scan(&id, &path, &name, &expires, &revoked)
 	if err != nil || revoked == 1 || expires <= time.Now().Unix() {
 		a.cleanupExpiredLinks()
-		linkPage(w, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Enlace no valido</h2><p class="muted">Este enlace expiro o fue revocado. Pide uno nuevo.</p>`)
+		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Enlace no valido</h2><p class="muted">Este enlace expiro o fue revocado. Pide uno nuevo.</p>`)
 		return
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		linkPage(w, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Archivo no disponible</h2><p class="muted">El archivo ya no esta en el servidor.</p>`)
+		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Archivo no disponible</h2><p class="muted">El archivo ya no esta en el servidor.</p>`)
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || info.IsDir() {
-		linkPage(w, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Archivo no disponible</h2>`)
+		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Archivo no disponible</h2>`)
 		return
 	}
 	_, _ = a.store.db.Exec(`UPDATE downloads SET downloads=downloads+1 WHERE id=?`, id)
@@ -612,7 +612,7 @@ func (a *app) downloadsPage(w http.ResponseWriter, r *http.Request) {
 func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, okMsg string, openCreate bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Descargas") + a.nav(r) + `<main>` +
+	b.WriteString(a.pageHead(r, "Descargas") + a.nav(r) + `<main>` +
 		`<div class="page-head"><h1>Descargas</h1>` +
 		`<button class="btn" type="button" data-open-modal="modal-descarga">` + iconPlus + `Crear enlace</button></div>`)
 	if errMsg != "" {

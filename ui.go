@@ -36,7 +36,8 @@ a{color:var(--primary);text-decoration:none}
 svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .sidebar{position:fixed;inset:0 auto 0 0;width:var(--side);padding:22px 14px;background:var(--surface-container-low);border-right:1px solid var(--outline-variant);display:flex;flex-direction:column;z-index:20;transition:transform .25s}
 .brand{display:flex;align-items:center;gap:12px;padding:2px 12px 25px}
-.brand-mark{width:38px;height:38px;border-radius:14px;background:var(--primary);color:var(--on-primary);display:grid;place-items:center;font-size:19px;font-weight:800}
+.brand-mark{width:38px;height:38px;object-fit:contain;flex:none}
+.login .brand-mark{width:72px;height:72px}
 .brand strong{font-size:16px;letter-spacing:-.3px}
 .brand small{display:block;color:var(--on-surface-variant);font-size:11px;margin-top:1px}
 .nav-label{padding:14px 12px 7px;color:var(--on-surface-variant);font-size:10px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase}
@@ -211,22 +212,91 @@ func confirmButton(action, title, text, label, icon, class string) string {
 		` data-confirm-label="` + html.EscapeString(label) + `">` + icon + `</button>`
 }
 
-func pageHead(title string) string { return pageHeadClass(title, "") }
+// Descripcion del proyecto para buscadores y tarjetas sociales. El
+// panel es privado (noindex + robots.txt), pero login y paginas
+// publicas describen bien el proyecto al compartir el enlace.
+const siteDescription = "ThowiShell: terminal web resiliente y servidor MCP en un solo binario para Linux y Windows (ConPTY y PowerShell). Panel Material 3, OAuth 2.1, tuneles, secretos cifrados y enlaces de descarga."
 
-func pageHeadClass(title, class string) string {
+var pageDescriptions = map[string]string{
+	"Entrar":     siteDescription,
+	"Terminal":   "Terminal web de ThowiShell: sesion persistente que sobrevive a desconexiones, en Linux y Windows.",
+	"Tokens MCP": "Tokens MCP de ThowiShell para conectar agentes de IA por Bearer u OAuth 2.1.",
+	"Tuneles":    "Tuneles Gradio de ThowiShell: publica un puerto local con una URL publica temporal.",
+	"Secretos":   "Secretos cifrados de ThowiShell: la IA pide el dato sin verlo nunca.",
+	"Descargas":  "Enlaces de descarga de ThowiShell: hasta 2 GiB, expiran en 24 horas.",
+	"Conectar":   "Conecta Claude, Codex, Muse u otro cliente MCP a ThowiShell por OAuth o token.",
+	"Autorizar":  "Autoriza un cliente MCP en ThowiShell (terminal web y servidor MCP).",
+	"Secreto":    "Guarda un secreto cifrado en ThowiShell sin compartirlo con la IA.",
+	"Subida":     "Sube un archivo a ThowiShell con un enlace temporal de un solo uso.",
+	"Pregunta":   "Responde una pregunta de tu agente en ThowiShell.",
+	"Descarga":   "Descarga un archivo compartido desde ThowiShell.",
+}
+
+func (a *app) pageHead(r *http.Request, title string, extra ...string) string {
+	return a.pageHeadClass(r, title, "", extra...)
+}
+
+// pageHeadClass arma el <head> completo: titulo, descripcion, robots
+// noindex (panel privado), favicons, manifest, Open Graph y Twitter
+// card con el logo-512 en URL absoluta (APP_URL o host del request).
+func (a *app) pageHeadClass(r *http.Request, title, class string, extra ...string) string {
 	body := "<body>"
 	if class != "" {
 		body = `<body class="` + class + `">`
 	}
+	desc := pageDescriptions[title]
+	if desc == "" {
+		desc = siteDescription
+	}
+	origin := a.origin(r)
+	fullTitle := title + " · ThowiShell"
+	ogImage := origin + assetURL("logo-512.webp")
+	canonical := ""
+	if r.URL.Path == "/login" || r.URL.Path == "/" {
+		canonical = `<link rel="canonical" href="` + html.EscapeString(origin+r.URL.Path) + `">`
+	}
 	return `<!doctype html><html lang="es"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<meta name="theme-color" content="#6750a4">` + themeInit +
-		`<title>` + html.EscapeString(title) + ` · ThowiShell</title>` +
+		`<title>` + html.EscapeString(fullTitle) + `</title>` +
+		`<meta name="description" content="` + html.EscapeString(desc) + `">` +
+		`<meta name="robots" content="noindex, nofollow">` + canonical +
+		`<link rel="icon" href="` + assetURL("favicon.ico") + `" sizes="16x16 32x32 48x48">` +
+		`<link rel="icon" type="image/png" sizes="32x32" href="` + assetURL("favicon-32.png") + `">` +
+		`<link rel="icon" type="image/png" sizes="16x16" href="` + assetURL("favicon-16.png") + `">` +
+		`<link rel="apple-touch-icon" sizes="180x180" href="` + assetURL("apple-touch-icon.png") + `">` +
+		`<link rel="manifest" href="/site.webmanifest">` +
+		`<meta property="og:type" content="website">` +
+		`<meta property="og:site_name" content="ThowiShell">` +
+		`<meta property="og:locale" content="es_MX">` +
+		`<meta property="og:title" content="` + html.EscapeString(fullTitle) + `">` +
+		`<meta property="og:description" content="` + html.EscapeString(desc) + `">` +
+		`<meta property="og:url" content="` + html.EscapeString(origin+r.URL.Path) + `">` +
+		`<meta property="og:image" content="` + html.EscapeString(ogImage) + `">` +
+		`<meta property="og:image:width" content="512"><meta property="og:image:height" content="512">` +
+		`<meta property="og:image:alt" content="Logo de ThowiShell: gatito morado en una concha abrazando una terminal">` +
+		`<meta name="twitter:card" content="summary">` +
+		`<meta name="twitter:title" content="` + html.EscapeString(fullTitle) + `">` +
+		`<meta name="twitter:description" content="` + html.EscapeString(desc) + `">` +
+		`<meta name="twitter:image" content="` + html.EscapeString(ogImage) + `">` +
+		strings.Join(extra, "") +
 		`<link rel="stylesheet" href="/assets/thowikit.css"><style>` + pageCSS + `</style></head>` + body
 }
 
+// jsonLD describe el proyecto como SoftwareApplication en el login,
+// sin exponer ningun dato de la instancia.
+func (a *app) jsonLD(r *http.Request) string {
+	return `<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication",` +
+		`"name":"ThowiShell","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, Windows",` +
+		`"description":"` + siteDescription + `","url":"` + a.origin(r) + `/login",` +
+		`"image":"` + a.origin(r) + assetURL("logo-512.webp") + `",` +
+		`"author":{"@type":"Organization","name":"ThowiLabs"}}</script>`
+}
+
 func brandHTML() string {
-	return `<div class="brand"><div class="brand-mark">T</div><div><strong>ThowiShell</strong><small>Terminal y MCP</small></div></div>`
+	return `<div class="brand"><picture><source type="image/webp" srcset="` + assetURL("logo-192.webp") + `">` +
+		`<img class="brand-mark" src="` + assetURL("logo-192.png") + `" width="38" height="38" alt="ThowiShell"></picture>` +
+		`<div><strong>ThowiShell</strong><small>Terminal y MCP</small></div></div>`
 }
 
 func (a *app) nav(r *http.Request) string {
@@ -268,10 +338,10 @@ func publicHead() string {
 		`<button class="icon-btn" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button></div>` + themeJS
 }
 
-func renderLogin(w http.ResponseWriter, next, errMsg string) {
+func (a *app) renderLogin(w http.ResponseWriter, r *http.Request, next, errMsg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Entrar"))
+	b.WriteString(a.pageHead(r, "Entrar", a.jsonLD(r)))
 	b.WriteString(`<div class="login">` + publicHead() + `<div class="card">`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
@@ -287,7 +357,7 @@ func renderLogin(w http.ResponseWriter, next, errMsg string) {
 
 func (a *app) terminalPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageHeadClass("Terminal", "term-page") + a.nav(r) +
+	_, _ = w.Write([]byte(a.pageHeadClass(r, "Terminal", "term-page") + a.nav(r) +
 		`<main><div id="term"></div></main></div>` +
 		`<link rel="stylesheet" href="/assets/xterm.css">` +
 		`<script src="/assets/xterm.js"></script><script src="/assets/addon-fit.js"></script><script src="/assets/terminal.js"></script>` +
@@ -303,7 +373,7 @@ func (a *app) renderTokens(w http.ResponseWriter, r *http.Request, fresh string)
 	tokens, _ := a.store.listMCPTokens()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Tokens MCP") + a.nav(r) + `<main>` +
+	b.WriteString(a.pageHead(r, "Tokens MCP") + a.nav(r) + `<main>` +
 		`<div class="page-head"><h1>Tokens MCP</h1>` +
 		`<button class="btn" type="button" data-open-modal="modal-token">` + iconPlus + `Crear token</button></div>`)
 	if fresh != "" {
@@ -359,7 +429,7 @@ func (a *app) connectPage(w http.ResponseWriter, r *http.Request) {
 	origin := a.origin(r)
 	mcpURL := origin + "/mcp"
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	body := pageHead("Conectar") + a.nav(r) + `<main><h1>Conectar un agente</h1>` +
+	body := a.pageHead(r, "Conectar") + a.nav(r) + `<main><h1>Conectar un agente</h1>` +
 		`<div class="card"><h2>Endpoint MCP</h2><pre>` + html.EscapeString(mcpURL) + `</pre>` +
 		`<p class="muted">OAuth 2.1 con registro dinamico y PKCE, o token Bearer desde la pestana Tokens.</p></div>` +
 		`<div class="card"><h2>Claude / Muse</h2><pre>` + html.EscapeString(fmt.Sprintf(

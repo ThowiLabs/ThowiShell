@@ -265,6 +265,12 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /assets/xterm.js", asset(terminal.VendorJS(), "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /assets/addon-fit.js", asset(terminal.FitJS(), "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /assets/terminal.js", asset(terminalJS, "text/javascript; charset=utf-8"))
+	for name := range staticAssets {
+		mux.HandleFunc("GET /assets/"+name, serveStaticAsset(name))
+	}
+	mux.HandleFunc("GET /favicon.ico", serveStaticAsset("favicon.ico"))
+	mux.HandleFunc("GET /site.webmanifest", serveStaticAsset("site.webmanifest"))
+	mux.HandleFunc("GET /robots.txt", robotsTxt)
 	// MCP + OAuth
 	mux.HandleFunc("POST /mcp", a.mcp)
 	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {

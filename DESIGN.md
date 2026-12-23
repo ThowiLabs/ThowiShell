@@ -186,9 +186,40 @@ claro y oscuro.
 - Botones solo-icono siempre con `title` y `aria-label`.
 - Respetar `prefers-reduced-motion` en transiciones.
 
+## Logo e iconos
+
+- El logo oficial es el gatito morado en la concha abrazando una
+  terminal (`>_`) con nodos de circuito, fondo transparente.
+  Original optimizado en `assets/logo.png`; versiones generadas:
+  `logo-512` y `logo-192` en WebP y PNG, `apple-touch-icon.png`
+  (180), `favicon-32.png`, `favicon-16.png` y `favicon.ico`
+  (16/32/48), más `site.webmanifest`.
+- Va en la marca de la sidebar y de las páginas públicas/login
+  (`.brand-mark`, 38px; 72px en login) con `width`/`height` fijos
+  para que el layout no salte, `alt="ThowiShell"` y `<picture>`
+  WebP con respaldo PNG.
+- **Prohibido base64** (`data:` URIs) para imágenes en el HTML: se
+  ve feo, no cachea y engorda cada página. Las imágenes son
+  archivos estáticos embebidos con `go:embed` (`assets.go`),
+  servidos desde `/assets/...` con `ETag`, `Cache-Control`
+  immutable y `?v=<hash>` en la URL. El binario sigue siendo
+  100% estático, sin archivos externos ni CDN.
+- Favicon (ico + PNG 32/16), apple-touch-icon, manifest y
+  `theme-color` van en el `<head>` común de **todas** las páginas.
+
+## SEO y metadatos
+
+- Toda página lleva `<title>` y meta description propios (mapa
+  `pageDescriptions` en `ui.go`), `lang="es"`, Open Graph y Twitter
+  card con `logo-512` en URL absoluta (APP_URL o host del request).
+- Es un panel privado: meta `robots` noindex/nofollow en todo y
+  `robots.txt` con `Disallow: /`. Canonical solo en `/` y `/login`
+  (nunca en enlaces con token). JSON-LD `SoftwareApplication` solo
+  en el login, sin datos de la instancia.
+
 ## Checklist para una página nueva
 
-1. Usar el layout común (`pageHead` + `nav` en el panel,
+1. Usar el layout común (`a.pageHead(r, ...)` + `nav` en el panel,
    `publicHead` en páginas sin sesión). Nada de HTML suelto con
    estilo propio.
 2. Solo tokens de color; cero colores inventados.
@@ -201,3 +232,5 @@ claro y oscuro.
 8. Probar en claro y oscuro, en escritorio y móvil, y mirar el
    render real antes de darlo por bueno: assets, iconos y diálogos
    incluidos.
+9. Título y descripción en `pageDescriptions`; logo/favicon salen
+   del head común, sin base64 ni imágenes externas.

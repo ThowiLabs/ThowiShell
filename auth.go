@@ -144,7 +144,7 @@ func (a *app) loginPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	renderLogin(w, r.URL.Query().Get("next"), "")
+	a.renderLogin(w, r, r.URL.Query().Get("next"), "")
 }
 
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
@@ -154,14 +154,14 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 	key := clientIP(r) + "|" + user
 	if a.limit.blocked(key) {
 		w.WriteHeader(http.StatusTooManyRequests)
-		renderLogin(w, next, "Demasiados intentos. Espera unos minutos.")
+		a.renderLogin(w, r, next, "Demasiados intentos. Espera unos minutos.")
 		return
 	}
 	id, ok := a.store.checkLogin(user, pass)
 	if !ok {
 		a.limit.fail(key)
 		w.WriteHeader(http.StatusUnauthorized)
-		renderLogin(w, next, "Usuario o contrasena incorrectos.")
+		a.renderLogin(w, r, next, "Usuario o contrasena incorrectos.")
 		return
 	}
 	a.unlockSecrets(pass) // clave de secretos permanentes, solo en memoria

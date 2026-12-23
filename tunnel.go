@@ -331,7 +331,7 @@ func (a *app) tunnelsPage(w http.ResponseWriter, r *http.Request) {
 func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg string, openCreate bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Tuneles") + a.nav(r) + `<main>` +
+	b.WriteString(a.pageHead(r, "Tuneles") + a.nav(r) + `<main>` +
 		`<div class="page-head"><h1>Tuneles</h1>` +
 		`<button class="btn" type="button" data-open-modal="modal-tunel">` + iconPlus + `Crear tunel</button></div>`)
 	if errMsg != "" {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -32,14 +33,36 @@ CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY, path TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS tunnels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, port INTEGER NOT NULL, proxy TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', desired INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
 `
 
-// sqliteDSN construye una URI file: valida en ambos sistemas: en
-// Windows una ruta C:\\... o con espacios rompe el DSN concatenado.
+// sqliteDSN construye la URI file: que acepta modernc.org/sqlite
+// (SQLite URI filenames): file:///ruta/absoluta en Linux y
+// file:///C:/ruta en Windows, con tres barras y la letra de unidad
+// como parte de la ruta. Sin la barra inicial, url.URL produce
+// file://C:/... y SQLite lee "C:" como autoridad de la URI
+// ("invalid uri authority: C:").
 func sqliteDSN(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	return sqliteURI(filepath.ToSlash(abs))
+}
+
+// sqliteURI recibe una ruta absoluta con barras / (en Windows,
+// C:/... o //servidor/recurso/... UNC) y devuelve la URI file:.
+func sqliteURI(absSlash string) string {
+	p := strings.ReplaceAll(absSlash, "\\", "/")
+	u := url.URL{Scheme: "file"}
+	if strings.HasPrefix(p, "//") { // UNC: el servidor es la autoridad
+		rest := strings.TrimPrefix(p, "//")
+		host, tail, _ := strings.Cut(rest, "/")
+		u.Host = host
+		u.Path = "/" + tail
+	} else {
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p // C:/... -> /C:/... (tres barras al serializar)
+		}
+		u.Path = p
+	}
 	q := u.Query()
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")

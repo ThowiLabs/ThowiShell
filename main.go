@@ -1,4 +1,4 @@
-// ThowiShell: terminal bash web + servidor MCP en un solo binario.
+// ThowiShell: terminal web + servidor MCP en un solo binario (Linux y Windows).
 // Pensado para contenedores y VMs: todo corre como root y quien se
 // autentica (login, token u OAuth) tiene permiso absoluto. Sin scopes
 // ni niveles; el unico scope nominal OAuth es "root".
@@ -30,6 +30,18 @@ type config struct {
 	Port    int
 	AppURL  string // opcional; vacio = derivar del request
 	DataDir string
+	Shell   string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
+}
+
+// exeDir es la carpeta del binario: ahi se busca el .env y ahi vive
+// ./data por defecto, para que en Windows baste dejar thowishell.exe
+// y su .env en una carpeta y lanzarlo desde donde sea.
+func exeDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(exe)
 }
 
 func parseDotEnv(path string) map[string]string {
@@ -66,12 +78,23 @@ func loadConfig(args []string) (config, error) {
 	fPass := fs.String("pass", "", "contrasena del admin")
 	fPort := fs.Int("port", 0, "puerto HTTP (defecto 8080)")
 	fAppURL := fs.String("app-url", "", "URL publica fija, opcional")
-	fData := fs.String("data-dir", "", "directorio de datos (defecto ./data)")
+	fData := fs.String("data-dir", "", "directorio de datos (defecto data junto al binario)")
 	fEnv := fs.String("env", ".env", "ruta del archivo .env")
+	fShell := fs.String("shell", "", "shell a usar (defecto bash en Linux, PowerShell en Windows)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
-	dot := parseDotEnv(*fEnv)
+	envPath := *fEnv
+	if envPath == ".env" {
+		if _, err := os.Stat(envPath); err != nil {
+			if alt := filepath.Join(exeDir(), ".env"); alt != ".env" {
+				if _, err := os.Stat(alt); err == nil {
+					envPath = alt
+				}
+			}
+		}
+	}
+	dot := parseDotEnv(envPath)
 	pick := func(flagVal, envKey string) string {
 		if flagVal != "" {
 			return flagVal
@@ -114,6 +137,7 @@ func loadConfig(args []string) (config, error) {
 	if d := pick(*fData, "DATA_DIR"); d != "" {
 		cfg.DataDir = d
 	}
+	cfg.Shell = pick(*fShell, "SHELL_CMD")
 	return cfg, nil
 }
 
@@ -142,6 +166,11 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if cfg.DataDir == "./data" {
+		if dir := exeDir(); dir != "" {
+			cfg.DataDir = filepath.Join(dir, "data")
+		}
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -168,7 +197,7 @@ func run(args []string) error {
 	a.cleanupExpiredLinks()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
-	a.term = newTermManager(home)
+	a.term = newTermManager(home, cfg.Shell)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           a.routes(),
@@ -189,7 +218,7 @@ func run(args []string) error {
 			a.purgeExpiredSecrets()
 		}
 	}()
-	log.Printf("ThowiShell en http://0.0.0.0:%d (datos en %s)", cfg.Port, cfg.DataDir)
+	log.Printf("ThowiShell en http://0.0.0.0:%d (datos en %s, shell %s)", cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}

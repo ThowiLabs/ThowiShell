@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/crypto/argon2"
@@ -30,8 +32,23 @@ CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY, path TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS tunnels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, port INTEGER NOT NULL, proxy TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', desired INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL);
 `
 
+// sqliteDSN construye una URI file: valida en ambos sistemas: en
+// Windows una ruta C:\\... o con espacios rompe el DSN concatenado.
+func sqliteDSN(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	q := u.Query()
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "journal_mode(WAL)")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 func openStore(path string) (*store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
 	}

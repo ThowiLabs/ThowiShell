@@ -200,12 +200,14 @@ func patchPath(s string) string {
 	if s == "/dev/null" {
 		return ""
 	}
-	for _, p := range []string{"a/", "b/"} {
+	for _, p := range []string{"a/", "b/", `a\`, `b\`} {
 		if strings.HasPrefix(s, p) {
-			return s[2:]
+			s = s[2:]
+			break
 		}
 	}
-	return s
+	// En Windows convierte / a \ para abrir el archivo local.
+	return filepath.FromSlash(s)
 }
 
 func parsePatch(patch string) ([]patchFile, error) {

@@ -1,0 +1,171 @@
+//go:build linux
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+// Constantes ioctl de PTY (asm-generic, iguales en amd64/arm64).
+const (
+	tiocgptn   = 0x80045430 // TIOCGPTN: numero del esclavo
+	tiocsptlck = 0x40045431 // TIOCSPTLCK: desbloquear esclavo
+	tiocswinsz = 0x5414     // TIOCSWINSZ: tamano de ventana
+)
+
+func ioctl(fd uintptr, req uint, arg unsafe.Pointer) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(req), uintptr(arg))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// openPTY abre el par maestro/esclavo de un PTY sin dependencias.
+func openPTY() (master, slave *os.File, err error) {
+	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("terminal: abrir /dev/ptmx: %w", err)
+	}
+	unlock := 0
+	if err := ioctl(master.Fd(), tiocsptlck, unsafe.Pointer(&unlock)); err != nil {
+		master.Close()
+		return nil, nil, fmt.Errorf("terminal: desbloquear PTY: %w", err)
+	}
+	var num uint
+	if err := ioctl(master.Fd(), tiocgptn, unsafe.Pointer(&num)); err != nil {
+		master.Close()
+		return nil, nil, fmt.Errorf("terminal: nombre del PTY: %w", err)
+	}
+	slave, err = os.OpenFile(fmt.Sprintf("/dev/pts/%d", num), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		master.Close()
+		return nil, nil, fmt.Errorf("terminal: abrir esclavo PTY: %w", err)
+	}
+	return master, slave, nil
+}
+
+type winsize struct {
+	rows, cols, xpix, ypix uint16
+}
+
+func setWinsize(f *os.File, cols, rows int) error {
+	ws := winsize{rows: uint16(rows), cols: uint16(cols)}
+	return ioctl(f.Fd(), tiocswinsz, unsafe.Pointer(&ws))
+}
+
+type linuxPTY struct {
+	master    *os.File
+	cmd       *exec.Cmd
+	closeOnce sync.Once
+}
+
+func (p *linuxPTY) Read(b []byte) (int, error)  { return p.master.Read(b) }
+func (p *linuxPTY) Write(b []byte) (int, error) { return p.master.Write(b) }
+func (p *linuxPTY) Resize(cols, rows int) error { return setWinsize(p.master, cols, rows) }
+func (p *linuxPTY) Wait() error                 { return p.cmd.Wait() }
+func (p *linuxPTY) finish()                     {}
+
+func (p *linuxPTY) Kill() error {
+	if p.cmd.Process == nil {
+		return nil
+	}
+	// Grupo de procesos completo: la shell es lider de sesion.
+	if err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		return p.cmd.Process.Kill()
+	}
+	return nil
+}
+
+func (p *linuxPTY) Close() error {
+	var err error
+	p.closeOnce.Do(func() { err = p.master.Close() })
+	return err
+}
+
+// startPTY arranca la shell interactiva sobre un PTY: sesion nueva
+// con el esclavo como terminal de control, para Ctrl+C, trabajos en
+// segundo plano y programas interactivos.
+func startPTY(shell shellSpec, cwd string, env []string, cols, rows int) (ptyProc, error) {
+	master, slave, err := openPTY()
+	if err != nil {
+		return nil, err
+	}
+	_ = setWinsize(master, cols, rows)
+	cmd := exec.Command(shell.Path, shell.interactiveArgs()...)
+	cmd.Dir = cwd
+	cmd.Env = mergeEnv(env, []string{"SHELL=" + shell.Path})
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
+	if err := cmd.Start(); err != nil {
+		master.Close()
+		slave.Close()
+		return nil, err
+	}
+	slave.Close()
+	return &linuxPTY{master: master, cmd: cmd}, nil
+}
+
+// setProcessGroup: grupo propio para poder matar el arbol entero al
+// vencer el timeout de la herramienta shell.
+func setProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+func killProcessTree(cmd *exec.Cmd) error {
+	if cmd.Process == nil {
+		return nil
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		return cmd.Process.Kill()
+	}
+	return nil
+}
+
+func procValue(file, key string) string {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, key) {
+			return strings.TrimSpace(strings.TrimPrefix(line, key))
+		}
+	}
+	return ""
+}
+
+// systemStats: RAM, uptime y disco raiz desde /proc y statfs.
+func systemStats() []string {
+	var lines []string
+	if v := procValue("/proc/meminfo", "MemTotal:"); v != "" {
+		lines = append(lines, "ram_total: "+v)
+	}
+	if v := procValue("/proc/meminfo", "MemAvailable:"); v != "" {
+		lines = append(lines, "ram_disponible: "+v)
+	}
+	if data, err := os.ReadFile("/proc/uptime"); err == nil {
+		if fields := strings.Fields(string(data)); len(fields) > 0 {
+			if secs, err := strconv.ParseFloat(fields[0], 64); err == nil {
+				lines = append(lines, "uptime: "+(time.Duration(secs)*time.Second).Round(time.Minute).String())
+			}
+		}
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs("/", &st); err == nil {
+		total := st.Blocks * uint64(st.Bsize)
+		free := st.Bavail * uint64(st.Bsize)
+		lines = append(lines,
+			fmt.Sprintf("disco_raiz_total_gb: %.1f", float64(total)/1e9),
+			fmt.Sprintf("disco_raiz_libre_gb: %.1f", float64(free)/1e9))
+	}
+	return lines
+}

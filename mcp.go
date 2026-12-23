@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -119,7 +118,7 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str}, "pattern")},
 		{"name": "grep", "description": "Busca en un archivo o directorio (recursivo, salta .git, node_modules y binarios). Regex por defecto; literal=true busca texto exacto. Devuelve archivo:linea:texto.",
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str, "literal": boolean, "max_results": num}, "pattern")},
-		{"name": "shell", "description": "Ejecuta un comando bash como root y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (ej. curl -H \"Authorization: Bearer $HF_TOKEN\") y NUNCA los imprimas (nada de echo $HF_TOKEN ni env).",
+		{"name": "shell", "description": "Ejecuta un comando en la shell del sistema (bash en Linux, PowerShell en Windows) con los privilegios del proceso y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (bash: $HF_TOKEN, PowerShell: $env:HF_TOKEN) y NUNCA los imprimas.",
 			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num, "env_secrets": strList}, "command")},
 		{"name": "webfetch", "description": "GET a una URL http/https. format: markdown (defecto, conversion basica), text o html. Tope 200 KB.",
 			"inputSchema": obj(map[string]any{"url": str, "format": str, "max_bytes": num}, "url")},
@@ -165,18 +164,6 @@ func capOutput(s string) string {
 	return s
 }
 
-// shellEnv lista blanca: nunca heredar secretos del proceso.
-func shellEnv() []string {
-	env := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "TERM=xterm-256color", "LANG=C.UTF-8"}
-	if home, err := os.UserHomeDir(); err == nil {
-		env = append(env, "HOME="+home)
-	}
-	if u := os.Getenv("USER"); u != "" {
-		env = append(env, "USER="+u)
-	}
-	return env
-}
-
 func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool) {
 	text := func(t string, isErr bool) ([]map[string]any, bool) { return textBlock(t), isErr }
 	switch name {
@@ -190,13 +177,13 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 		if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Command) == "" {
 			return text("command es obligatorio", true)
 		}
-		env := shellEnv()
+		env := baseEnv(false)
 		for _, name := range args.EnvSecrets {
 			value, err := a.secretValue(name)
 			if err != nil {
 				return text(err.Error(), true)
 			}
-			env = append(env, name+"="+value)
+			env = mergeEnv(env, []string{name + "=" + value})
 		}
 		timeout := args.Timeout
 		if timeout <= 0 {
@@ -207,7 +194,11 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "/bin/bash", "-lc", args.Command)
+		spec := resolveShell(a.cfg.Shell)
+		cmd := exec.CommandContext(ctx, spec.Path, spec.oneShotArgs(args.Command)...)
+		setProcessGroup(cmd)
+		cmd.Cancel = func() error { return killProcessTree(cmd) }
+		cmd.WaitDelay = 5 * time.Second
 		cmd.Env = env
 		if args.Cwd != "" {
 			cmd.Dir = args.Cwd

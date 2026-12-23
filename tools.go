@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -268,40 +267,12 @@ func toolWebfetch(raw json.RawMessage) (string, bool) {
 	return head + text, resp.StatusCode >= 400
 }
 
-func procValue(file, key string) string {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, key) {
-			return strings.TrimSpace(strings.TrimPrefix(line, key))
-		}
-	}
-	return ""
-}
-
 func toolSystemInfo() (string, bool) {
 	host, _ := os.Hostname()
 	var b strings.Builder
 	fmt.Fprintf(&b, "hostname: %s\nso: %s/%s\ncpu: %d\n", host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
-	if v := procValue("/proc/meminfo", "MemTotal:"); v != "" {
-		fmt.Fprintf(&b, "ram_total: %s\n", v)
-	}
-	if v := procValue("/proc/meminfo", "MemAvailable:"); v != "" {
-		fmt.Fprintf(&b, "ram_disponible: %s\n", v)
-	}
-	if data, err := os.ReadFile("/proc/uptime"); err == nil {
-		if secs, err := strconv.ParseFloat(strings.Fields(string(data))[0], 64); err == nil {
-			fmt.Fprintf(&b, "uptime: %s\n", (time.Duration(secs) * time.Second).Round(time.Minute))
-		}
-	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs("/", &st); err == nil {
-		total := st.Blocks * uint64(st.Bsize)
-		free := st.Bavail * uint64(st.Bsize)
-		fmt.Fprintf(&b, "disco_raiz_total_gb: %.1f\ndisco_raiz_libre_gb: %.1f\n",
-			float64(total)/1e9, float64(free)/1e9)
+	for _, line := range systemStats() {
+		b.WriteString(line + "\n")
 	}
 	return b.String(), false
 }

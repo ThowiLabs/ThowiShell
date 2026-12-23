@@ -61,7 +61,7 @@ func waitBuffer(t *testing.T, s *termSession, want string) {
 // La sesion sobrevive a la desconexion: misma shell, variable y cwd,
 // y la entrada reenviada con la misma secuencia no se duplica.
 func TestTerminalResumeYDedupe(t *testing.T) {
-	m := newTermManager(t.TempDir())
+	m := newTermManager(t.TempDir(), "")
 	rec := termPost(t, m.createOrResume, "/terminal/sesiones", "", `{"cols":80,"rows":24}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("crear: %d %s", rec.Code, rec.Body)

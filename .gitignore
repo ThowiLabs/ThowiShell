@@ -7,3 +7,5 @@ thowishell
 *.db-shm
 
 thowishell.log
+dist/
+*.exe

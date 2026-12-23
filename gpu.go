@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,30 +29,63 @@ var gpuEnvKeys = []string{
 	"TPU_NAME", "COLAB_GPU", "GOOGLE_CLOUD_PROJECT",
 }
 
-var gpuBinDirs = []string{
-	"/usr/local/cuda/bin", "/usr/local/nvidia/bin", "/opt/conda/bin",
-	"/usr/lib/nvidia", "/opt/rocm/bin", "/usr/local/bin", "/usr/bin", "/bin",
-}
+var isWindows = runtime.GOOS == "windows"
 
-func findGPUCommand(name string) string {
-	if p, err := exec.LookPath(name); err == nil {
-		return p
+// gpuBinDirs: rutas conocidas donde suelen vivir nvidia-smi/nvcc
+// aunque no esten en PATH, segun el sistema.
+func gpuBinDirs() []string {
+	if isWindows {
+		sysRoot := os.Getenv("SystemRoot")
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
+		}
+		dirs := []string{
+			filepath.Join(sysRoot, "System32"),
+			`C:\Program Files\NVIDIA Corporation\NVSMI`,
+		}
+		if v := os.Getenv("CUDA_PATH"); v != "" {
+			dirs = append(dirs, filepath.Join(v, "bin"))
+		}
+		if matches, _ := filepath.Glob(`C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*\bin`); len(matches) > 0 {
+			dirs = append(dirs, matches...)
+		}
+		return dirs
 	}
-	// PATH del proceso puede venir recortado (shellEnv): buscar tambien
-	// en el PATH original y en rutas conocidas de CUDA/conda/ROCm.
-	dirs := filepath.SplitList(os.Getenv("PATH"))
-	dirs = append(dirs, gpuBinDirs...)
-	// /usr/local/cuda-*/bin
+	dirs := []string{
+		"/usr/local/cuda/bin", "/usr/local/nvidia/bin", "/opt/conda/bin",
+		"/usr/lib/nvidia", "/opt/rocm/bin", "/usr/local/bin", "/usr/bin", "/bin",
+	}
 	if matches, _ := filepath.Glob("/usr/local/cuda-*/bin"); len(matches) > 0 {
 		dirs = append(dirs, matches...)
 	}
+	return dirs
+}
+
+func findGPUCommand(name string) string {
+	names := []string{name}
+	if isWindows && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		names = []string{name + ".exe", name}
+	}
+	for _, n := range names {
+		if p, err := exec.LookPath(n); err == nil {
+			return p
+		}
+	}
+	// PATH del proceso puede venir recortado: buscar tambien en el
+	// PATH original y en rutas conocidas de CUDA/conda/ROCm.
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	dirs = append(dirs, gpuBinDirs()...)
 	for _, d := range dirs {
 		if d == "" {
 			continue
 		}
-		p := filepath.Join(d, name)
-		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return p
+		for _, n := range names {
+			p := filepath.Join(d, n)
+			// En Windows no hay bit de ejecucion: basta que exista.
+			if info, err := os.Stat(p); err == nil && !info.IsDir() &&
+				(isWindows || info.Mode()&0o111 != 0) {
+				return p
+			}
 		}
 	}
 	return ""
@@ -63,7 +97,8 @@ func runShort(path string, timeout time.Duration, args ...string) (string, error
 	cmd := exec.CommandContext(ctx, path, args...)
 	env := os.Environ()
 	// Asegura que los comandos hijos encuentren sus librerias CUDA.
-	env = append(env, "PATH="+strings.Join(append(filepath.SplitList(os.Getenv("PATH")), gpuBinDirs...), ":"))
+	sep := string(os.PathListSeparator)
+	env = mergeEnv(env, []string{"PATH=" + strings.Join(append(filepath.SplitList(os.Getenv("PATH")), gpuBinDirs()...), sep)})
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
@@ -110,7 +145,7 @@ func toolGPUInfo() (string, bool) {
 		}
 	}
 	if len(cudaPathEntries) > 0 {
-		env["PATH_cuda"] = strings.Join(cudaPathEntries, ":")
+		env["PATH_cuda"] = strings.Join(cudaPathEntries, string(os.PathListSeparator))
 	}
 	report["entorno"] = env
 	if v := env["CUDA_VISIBLE_DEVICES"]; v == "-1" || strings.EqualFold(v, "NoDevFiles") {
@@ -167,11 +202,13 @@ func toolGPUInfo() (string, bool) {
 			cudaToolkit = m[1]
 		}
 	}
-	probe("nvidia-container-cli", 3*time.Second, "info")
-	if out, ok := probe("rocm-smi", 5*time.Second, "--showproductname"); ok && out != "" {
-		modelos = append(modelos, "ROCm: "+firstLine(out))
+	if !isWindows {
+		probe("nvidia-container-cli", 3*time.Second, "info")
+		if out, ok := probe("rocm-smi", 5*time.Second, "--showproductname"); ok && out != "" {
+			modelos = append(modelos, "ROCm: "+firstLine(out))
+		}
+		probe("rocminfo", 5*time.Second)
 	}
-	probe("rocminfo", 5*time.Second)
 	if out, ok := probe("vulkaninfo", 5*time.Second, "--summary"); ok {
 		for _, line := range strings.Split(out, "\n") {
 			if strings.Contains(line, "deviceName") {
@@ -180,7 +217,28 @@ func toolGPUInfo() (string, bool) {
 		}
 	}
 	probe("clinfo", 5*time.Second)
-	if out, ok := probe("lspci", 3*time.Second); ok && out != "" {
+	if isWindows && len(modelos) == 0 {
+		// Sin nvidia-smi (GPU AMD/Intel o driver sin NVSMI): CIM
+		// enumera las tarjetas que ve Windows.
+		if ps := findGPUCommand("powershell"); ps != "" {
+			out, err := runShort(ps, 15*time.Second, "-NoProfile", "-Command",
+				"Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name")
+			comandos["Win32_VideoController"] = cmdInfo{Ruta: ps, Salida: out}
+			if err == nil {
+				for _, line := range strings.Split(out, "\n") {
+					if line = strings.TrimSpace(line); line != "" {
+						modelos = append(modelos, line)
+					}
+				}
+			}
+		}
+	}
+	if out, ok := func() (string, bool) {
+		if isWindows {
+			return "", false
+		}
+		return probe("lspci", 3*time.Second)
+	}(); ok && out != "" {
 		var gpuLines []string
 		for _, line := range strings.Split(out, "\n") {
 			l := strings.ToLower(line)
@@ -196,7 +254,12 @@ func toolGPUInfo() (string, bool) {
 			pistas = append(pistas, "lspci ve hardware grafico pero nvidia-smi no: falta driver o paso de GPU al contenedor")
 		}
 	}
-	if out, ok := probe("lsmod", 3*time.Second); ok {
+	if out, ok := func() (string, bool) {
+		if isWindows {
+			return "", false
+		}
+		return probe("lsmod", 3*time.Second)
+	}(); ok {
 		var mods []string
 		for _, line := range strings.Split(out, "\n") {
 			if strings.Contains(line, "nvidia") || strings.Contains(line, "amdgpu") || strings.Contains(line, "nouveau") {
@@ -211,7 +274,11 @@ func toolGPUInfo() (string, bool) {
 
 	// --- dispositivos ---
 	dispositivos := []string{}
-	for _, pattern := range []string{"/dev/nvidia*", "/dev/dri/*", "/dev/kfd"} {
+	devPatterns := []string{"/dev/nvidia*", "/dev/dri/*", "/dev/kfd"}
+	if isWindows {
+		devPatterns = nil // en Windows no hay /dev: manda nvidia-smi/CIM
+	}
+	for _, pattern := range devPatterns {
 		matches, _ := filepath.Glob(pattern)
 		dispositivos = append(dispositivos, matches...)
 	}
@@ -231,24 +298,46 @@ func toolGPUInfo() (string, bool) {
 			hasNvidiaDev = true
 		}
 	}
-	if !hasNvidiaDev {
+	if !hasNvidiaDev && !isWindows {
 		pistas = append(pistas, "no hay /dev/nvidia*: si esto es un contenedor, la GPU no esta pasada (falta --gpus / runtime NVIDIA); en Kaggle, activa el acelerador GPU en los ajustes del notebook")
+	}
+	if isWindows && comandos["nvidia-smi"].Ruta == "" {
+		pistas = append(pistas, "sin nvidia-smi.exe en PATH ni en System32/NVSMI: driver NVIDIA no instalado o GPU de otro fabricante (revisa Win32_VideoController)")
 	}
 
 	// --- librerias y toolkit ---
 	librerias := []string{}
-	libDirs := []string{"/usr/local/cuda/lib64", "/usr/local/nvidia/lib64", "/usr/lib/x86_64-linux-gnu",
-		"/usr/lib64", "/opt/conda/lib", "/usr/local/lib"}
-	if matches, _ := filepath.Glob("/usr/local/cuda-*/lib64"); len(matches) > 0 {
-		libDirs = append(libDirs, matches...)
-	}
-	for _, d := range libDirs {
-		for _, lib := range []string{"libcuda.so", "libcuda.so.1", "libcudart.so", "libcudart.so.*"} {
-			matches, _ := filepath.Glob(filepath.Join(d, lib))
+	if isWindows {
+		sysRoot := os.Getenv("SystemRoot")
+		if sysRoot == "" {
+			sysRoot = `C:\Windows`
+		}
+		for _, pat := range []string{
+			filepath.Join(sysRoot, "System32", "nvcuda.dll"),
+			filepath.Join(sysRoot, "System32", "nvml.dll"),
+		} {
+			if _, err := os.Stat(pat); err == nil {
+				librerias = append(librerias, pat)
+			}
+		}
+		for _, d := range gpuBinDirs() {
+			matches, _ := filepath.Glob(filepath.Join(d, "cudart64_*.dll"))
 			librerias = append(librerias, matches...)
 		}
+	} else {
+		libDirs := []string{"/usr/local/cuda/lib64", "/usr/local/nvidia/lib64", "/usr/lib/x86_64-linux-gnu",
+			"/usr/lib64", "/opt/conda/lib", "/usr/local/lib"}
+		if matches, _ := filepath.Glob("/usr/local/cuda-*/lib64"); len(matches) > 0 {
+			libDirs = append(libDirs, matches...)
+		}
+		for _, d := range libDirs {
+			for _, lib := range []string{"libcuda.so", "libcuda.so.1", "libcudart.so", "libcudart.so.*"} {
+				matches, _ := filepath.Glob(filepath.Join(d, lib))
+				librerias = append(librerias, matches...)
+			}
+		}
 	}
-	if path := findGPUCommand("ldconfig"); path != "" {
+	if path := findGPUCommand("ldconfig"); path != "" && !isWindows {
 		if out, err := runShort(path, 5*time.Second, "-p"); err == nil {
 			for _, line := range strings.Split(out, "\n") {
 				if strings.Contains(line, "libcuda.so") || strings.Contains(line, "libcudart") {
@@ -261,14 +350,25 @@ func toolGPUInfo() (string, bool) {
 	report["librerias"] = librerias
 	hasLibcuda := false
 	for _, l := range librerias {
-		if strings.Contains(l, "libcuda.so") {
+		if strings.Contains(l, "libcuda.so") || strings.Contains(strings.ToLower(l), "nvcuda.dll") {
 			hasLibcuda = true
 		}
 	}
 	if !hasLibcuda {
-		pistas = append(pistas, "no se encontro libcuda.so: sin driver NVIDIA instalado, torch.cuda fallara aunque haya GPU fisica")
+		if isWindows {
+			pistas = append(pistas, "no se encontro nvcuda.dll en System32: sin driver NVIDIA instalado, torch.cuda fallara aunque haya GPU fisica")
+		} else {
+			pistas = append(pistas, "no se encontro libcuda.so: sin driver NVIDIA instalado, torch.cuda fallara aunque haya GPU fisica")
+		}
 	}
-	for _, f := range []string{"/usr/local/cuda/version.json", "/usr/local/cuda/version.txt"} {
+	versionFiles := []string{"/usr/local/cuda/version.json", "/usr/local/cuda/version.txt"}
+	if isWindows {
+		versionFiles = nil
+		if v := os.Getenv("CUDA_PATH"); v != "" {
+			versionFiles = []string{filepath.Join(v, "version.json"), filepath.Join(v, "version.txt")}
+		}
+	}
+	for _, f := range versionFiles {
 		if data, err := os.ReadFile(f); err == nil {
 			report["cuda_version_file"] = f + ": " + firstLine(string(data))
 			if cudaToolkit == "" {
@@ -280,20 +380,24 @@ func toolGPUInfo() (string, bool) {
 		}
 	}
 	if cudaToolkit == "" && env["CUDA_HOME"] == "" && env["CUDA_PATH"] == "" {
-		pistas = append(pistas, "sin toolkit CUDA (nvcc, /usr/local/cuda, CUDA_HOME): compilar extensiones CUDA fallara; torch con ruedas CUDA no lo necesita")
+		pistas = append(pistas, "sin toolkit CUDA (nvcc, CUDA_PATH/CUDA_HOME): compilar extensiones CUDA fallara; torch con ruedas CUDA no lo necesita")
 	}
 
 	// --- Python / torch ---
 	torch := map[string]any{"probado": false}
 	py := ""
-	for _, cand := range []string{"python3", "python"} {
+	pyCandidates := []string{"python3", "python"}
+	if isWindows {
+		pyCandidates = []string{"python", "py", "python3"}
+	}
+	for _, cand := range pyCandidates {
 		if p := findGPUCommand(cand); p != "" {
 			py = p
 			break
 		}
 	}
 	if py == "" {
-		torch["error"] = "sin python3/python en PATH ni rutas conocidas"
+		torch["error"] = "sin python en PATH ni rutas conocidas"
 	} else {
 		torch["python"] = py
 		script := "import json\n" +
@@ -334,7 +438,7 @@ func toolGPUInfo() (string, bool) {
 				}
 			}
 		} else if _, hasTorch := torch["torch"]; hasTorch {
-			pistas = append(pistas, "torch esta instalado pero cuda.is_available() es False: revisa CUDA_VISIBLE_DEVICES, /dev/nvidia y que la rueda de torch sea con CUDA (torch.version.cuda)")
+			pistas = append(pistas, "torch esta instalado pero cuda.is_available() es False: revisa CUDA_VISIBLE_DEVICES, el driver y que la rueda de torch sea con CUDA (torch.version.cuda)")
 		}
 	}
 	report["python_torch"] = torch

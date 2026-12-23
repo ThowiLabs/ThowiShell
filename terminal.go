@@ -26,9 +26,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -48,8 +45,7 @@ const (
 
 type termSession struct {
 	id   string
-	cmd  *exec.Cmd
-	ptmx *os.File
+	proc ptyProc
 	done chan struct{}
 
 	mu         sync.Mutex
@@ -68,7 +64,7 @@ type termChunk struct {
 }
 
 type termManager struct {
-	shell string
+	shell shellSpec
 	cwd   string
 	mu    sync.Mutex
 	all   map[string]*termSession
@@ -77,12 +73,8 @@ type termManager struct {
 	bufferBytes int
 }
 
-func newTermManager(cwd string) *termManager {
-	shell := "/bin/bash"
-	if _, err := os.Stat(shell); err != nil {
-		shell = "/bin/sh"
-	}
-	m := &termManager{shell: shell, cwd: cwd, all: map[string]*termSession{},
+func newTermManager(cwd, shellCmd string) *termManager {
+	m := &termManager{shell: resolveShell(shellCmd), cwd: cwd, all: map[string]*termSession{},
 		idleTimeout: termIdleTimeout, bufferBytes: termBufferBytes}
 	go m.reap()
 	return m
@@ -111,10 +103,8 @@ func (m *termManager) reap() {
 }
 
 func (s *termSession) kill() {
-	if s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
-	}
-	_ = s.ptmx.Close()
+	_ = s.proc.Kill()
+	_ = s.proc.Close()
 }
 
 func (m *termManager) get(id string) *termSession {
@@ -130,39 +120,23 @@ func (m *termManager) create(cols, rows int) (*termSession, error) {
 		return nil, fmt.Errorf("limite de sesiones alcanzado")
 	}
 	m.mu.Unlock()
-	ptmx, slave, err := openPTY()
-	if err != nil {
-		return nil, err
-	}
 	if cols <= 0 {
 		cols = 100
 	}
 	if rows <= 0 {
 		rows = 30
 	}
-	_ = setWinsize(ptmx, cols, rows)
-	args := []string{}
-	if base := filepath.Base(m.shell); base == "bash" || base == "zsh" || base == "sh" {
-		args = append(args, "-l")
-	}
-	cmd := exec.Command(m.shell, args...)
-	cmd.Dir = m.cwd
-	cmd.Env = termEnv(m.shell)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
-	cmd.SysProcAttr = sysprocAttr()
-	if err := cmd.Start(); err != nil {
-		ptmx.Close()
-		slave.Close()
+	proc, err := startPTY(m.shell, m.cwd, baseEnv(true), cols, rows)
+	if err != nil {
 		return nil, err
 	}
-	slave.Close()
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		ptmx.Close()
-		_ = cmd.Process.Kill()
+		_ = proc.Kill()
+		_ = proc.Close()
 		return nil, err
 	}
-	s := &termSession{id: hex.EncodeToString(raw), cmd: cmd, ptmx: ptmx,
+	s := &termSession{id: hex.EncodeToString(raw), proc: proc,
 		done: make(chan struct{}), subs: map[chan termChunk]struct{}{},
 		lastClient: time.Now(), inputSeq: map[string]int64{}}
 	m.mu.Lock()
@@ -172,24 +146,14 @@ func (m *termManager) create(cols, rows int) (*termSession, error) {
 	return s, nil
 }
 
-// termEnv: lista blanca, nunca hereda secretos del proceso.
-func termEnv(shell string) []string {
-	env := []string{"TERM=xterm-256color", "COLORTERM=truecolor", "SHELL=" + shell}
-	for _, key := range []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ"} {
-		if v := os.Getenv(key); v != "" {
-			env = append(env, key+"="+v)
-		}
-	}
-	if os.Getenv("PATH") == "" {
-		env = append(env, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-	}
-	return env
-}
-
 func (m *termManager) pump(s *termSession) {
+	go func() {
+		_ = s.proc.Wait()
+		s.proc.finish()
+	}()
 	buf := make([]byte, 8192)
 	for {
-		n, err := s.ptmx.Read(buf)
+		n, err := s.proc.Read(buf)
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
@@ -214,7 +178,6 @@ func (m *termManager) pump(s *termSession) {
 			break
 		}
 	}
-	_ = s.cmd.Wait()
 	s.mu.Lock()
 	s.closed = true
 	for ch := range s.subs {
@@ -253,7 +216,7 @@ func (m *termManager) createOrResume(w http.ResponseWriter, r *http.Request) {
 		if s := m.get(body.ID); s != nil {
 			s.touch()
 			if body.Cols > 0 && body.Rows > 0 {
-				_ = setWinsize(s.ptmx, body.Cols, body.Rows)
+				_ = s.proc.Resize(body.Cols, body.Rows)
 			}
 			writeTermJSON(w, http.StatusOK, map[string]any{"id": s.id, "resumed": true})
 			return
@@ -420,7 +383,7 @@ func (m *termManager) input(w http.ResponseWriter, r *http.Request) {
 		writeTermJSON(w, http.StatusGone, map[string]string{"error": "sesion cerrada"})
 		return
 	}
-	if _, err := s.ptmx.Write(raw); err != nil {
+	if _, err := s.proc.Write(raw); err != nil {
 		writeTermJSON(w, http.StatusGone, map[string]string{"error": "sesion cerrada"})
 		return
 	}
@@ -443,7 +406,7 @@ func (m *termManager) resize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.touch()
-	_ = setWinsize(s.ptmx, body.Cols, body.Rows)
+	_ = s.proc.Resize(body.Cols, body.Rows)
 	writeTermJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

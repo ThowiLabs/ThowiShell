@@ -54,7 +54,7 @@ func testApp(t *testing.T) (*app, *httptest.Server) {
 		t.Fatal(err)
 	}
 	a := &app{cfg: config{Port: 8080}, store: st, limit: newRateLimiter()}
-	a.term = newTermManager(t.TempDir())
+	a.term = newTermManager(t.TempDir(), "")
 	srv := httptest.NewServer(a.routes())
 	t.Cleanup(srv.Close)
 	return a, srv

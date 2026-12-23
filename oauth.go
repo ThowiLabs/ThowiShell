@@ -222,7 +222,7 @@ func (a *app) oauthAuthorizePage(w http.ResponseWriter, r *http.Request) {
 	}
 	body := pageHead("Autorizar") + `<div class="login">` + publicHead() + `<div class="card">` +
 		`<h2>Autorizar a ` + html.EscapeString(name) + `</h2>` +
-		`<p class="muted">Tendra acceso total a esta maquina como root: terminal, archivos y comandos.</p>` +
+		`<p class="muted">Tendra acceso total a esta maquina con los privilegios del proceso: terminal, archivos y comandos.</p>` +
 		`<form method="post" action="/oauth/authorize">` + hidden +
 		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
 		`<button class="btn" name="decision" value="allow" type="submit" style="width:100%;justify-content:center;margin-bottom:10px">Autorizar</button>` +

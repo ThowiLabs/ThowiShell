@@ -1,8 +1,10 @@
 # ThowiShell
 
-Terminal bash web + servidor MCP en un solo binario Go. Pensado para
-contenedores y VMs: todo corre como root y quien se autentica tiene
-permiso absoluto. No hay scopes ni niveles de permiso; el único scope
+Terminal web + servidor MCP en un solo binario Go, en Linux y
+Windows. Pensado para contenedores y VMs: todo corre con los
+privilegios del proceso (root en Linux; en Windows, el usuario que
+lo lanza, administrador si se ejecuta como tal) y quien se
+autentica tiene permiso absoluto. No hay scopes ni niveles de permiso; el único scope
 nominal OAuth es `root`.
 
 Usa xterm.js y `design` de
@@ -42,13 +44,50 @@ Precedencia de configuración: argumentos > entorno > `.env` > defecto.
 | `USER` / `PASS` | — | Crean o actualizan el admin al arrancar (Argon2id en SQLite). Obligatorias la primera vez. |
 | `PORT` | `8080` | Puerto HTTP. |
 | `APP_URL` | — | URL pública fija, opcional. Si se define, fija el issuer OAuth y valida el Host. Si no, se deriva de cada petición (proxies y dominios no fijos). |
-| `DATA_DIR` | `./data` | SQLite embebido y datos. Sin configuración de base de datos. |
+| `DATA_DIR` | `data` junto al binario | SQLite embebido y datos. Sin configuración de base de datos. |
+| `SHELL_CMD` | bash / PowerShell | Shell de la terminal y de la herramienta `shell`. En Windows: `pwsh` si existe, si no `powershell`, si no `cmd`. En Linux: `bash`, si no `sh`. Acepta ruta con espacios entre comillas y argumentos: `SHELL_CMD="C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo`. |
 
 La `APP_KEY` se genera sola en el primer arranque y queda persistida en
 la base de datos. Nunca se pide.
 
 Argumentos equivalentes: `-user`, `-pass`, `-port`, `-app-url`,
-`-data-dir`, `-env` (ruta del `.env`, defecto `.env`).
+`-data-dir`, `-env` (ruta del `.env`, defecto `.env`) y `-shell`.
+El `.env` se busca primero en la carpeta actual y si no junto al
+binario; los datos viven por defecto en `data` junto al binario.
+
+## Windows
+
+Mismo binario, sin instalador ni CGO. Terminal con ConPTY real
+(Windows 10 1809+ o Server 2019+; en versiones anteriores el panel y
+el MCP funcionan pero la terminal no abre) y shell PowerShell por
+defecto (`pwsh` si está instalado, si no Windows PowerShell, si no
+`cmd`), configurable con `SHELL_CMD`. La herramienta MCP `shell`
+ejecuta en esa misma shell, `system_info` y `gpu_info` usan las APIs
+y rutas de Windows (`nvidia-smi.exe` en `System32`/NVSMI, `nvcc` en
+`CUDA_PATH`, tarjetas por CIM) y el resto (archivos, secretos,
+túneles, descargas, OAuth, panel) es idéntico.
+
+```powershell
+# Deja thowishell.exe y un .env en una carpeta y lánzalo:
+.\thowishell.exe            # http://localhost:8080
+# O por argumentos:
+.\thowishell.exe -user admin -pass "tu-clave" -port 8080
+```
+
+La primera vez Windows puede pedir permiso de firewall para escuchar
+en el puerto. Para acceso total a la máquina, ejecútalo como
+administrador; si no, la terminal y las herramientas tienen los
+privilegios de tu usuario.
+
+## Compilar
+
+Sin CGO, compilación cruzada desde cualquier sistema:
+
+```bash
+CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -o dist/thowishell .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o dist/thowishell.exe .
+# arm64 igual, cambiando GOARCH (linux y windows compilan)
+```
 
 Tras un proxy inverso con TLS, define `APP_URL=https://tu-dominio` si el
 dominio es fijo; si no, déjala sin definir.
@@ -73,8 +112,9 @@ Herramientas (24): `list`, `read`, `write`, `edit`, `apply_patch`,
   un solo uso (30 min, sin login; `APP_URL` o túnel Gradio propio que
   se detiene al terminar). Subida máxima 2 GiB en streaming.
 - `gpu_info` detecta GPU/CUDA por entorno, comandos (`nvidia-smi`,
-  `nvcc`, `rocm-smi`... en PATH y rutas conocidas), `/dev/nvidia*`,
-  librerías y torch, con pistas si no se detecta. No falla sin GPU.
+  `nvcc`, `rocm-smi`... en PATH y rutas conocidas de cada sistema),
+  dispositivos, librerías y torch, con pistas si no se detecta. No
+  falla sin GPU.
 
 ## Enlaces de descarga
 

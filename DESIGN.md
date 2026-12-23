@@ -82,6 +82,20 @@ claro y oscuro.
 - Encabezado de página: título a la izquierda y acción principal
   (crear) a la derecha, en la misma línea (`.page-head`).
 
+## Login, páginas públicas y autorización OAuth
+
+- Todas usan la **tarjeta centrada tipo login** (`publicPage` en
+  `ui.go`, clases `.login-page` / `.login-card`): centrada en
+  pantalla horizontal y vertical, dos columnas en escritorio —
+  izquierda logo protagonista centrado (168px) sobre degradado
+  `--primary-container` con nombre y subtítulo, derecha el título,
+  una línea breve y el formulario o botones a todo el ancho con
+  iconos. En móvil (≤680px) se apila con el logo centrado arriba
+  (132px). Toggle de tema en la esquina de la tarjeta.
+- Aplica a: login, autorizar OAuth, llenar secreto, subir archivo,
+  responder pregunta y errores de esos enlaces. Nada de tarjeta
+  pegada a una esquina ni logo diminuto en un encabezado suelto.
+
 ## Minimalismo
 
 - Sin textos explicativos ni párrafos de relleno. Quedan títulos
@@ -201,8 +215,9 @@ claro y oscuro.
   `logo-512` y `logo-192` en WebP y PNG, `apple-touch-icon.png`
   (180), `favicon-32.png`, `favicon-16.png` y `favicon.ico`
   (16/32/48), más `site.webmanifest`.
-- Va en la marca de la sidebar y de las páginas públicas/login
-  (`.brand-mark`, 38px; 72px en login) con `width`/`height` fijos
+- Va protagonista en su propia columna: 120px centrado en la
+  sidebar y 168px en login/páginas públicas/autorización, con
+  `width`/`height` fijos
   para que el layout no salte, `alt="ThowiShell"` y `<picture>`
   WebP con respaldo PNG.
 - **Prohibido base64** (`data:` URIs) para imágenes en el HTML: se

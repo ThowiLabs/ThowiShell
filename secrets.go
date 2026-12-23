@@ -610,9 +610,7 @@ func (a *app) fillPage(w http.ResponseWriter, r *http.Request, status int, body 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(a.pageHead(r, "Secreto") +
-		`<main class="login">` + publicHead() + `<div class="card">` + body +
-		`</div></main></body></html>`))
+	_, _ = w.Write([]byte(a.publicPage(r, "Secreto", body)))
 }
 
 func (a *app) fillSecretPage(w http.ResponseWriter, r *http.Request) {

@@ -115,8 +115,11 @@ body.login-page{background:radial-gradient(900px 520px at 50% -10%,var(--primary
 .login-brand small{color:var(--on-surface-variant);font-size:13px}
 .login-form{padding:44px 40px;display:flex;flex-direction:column;justify-content:center}
 .login-form h1{font-size:24px;margin:0 0 24px}
+.login-form h2{font-size:24px;margin:0 0 14px;display:flex;align-items:center;gap:10px;letter-spacing:-.4px}
+.login-form h2 svg{width:24px;height:24px;flex:none}
+.login-form p{margin:0 0 20px}
 .login .theme-corner{position:absolute;top:14px;right:14px;z-index:2}
-@media(max-width:680px){.login-card{grid-template-columns:1fr}.login-brand{padding:34px 24px 8px;background:transparent}.login-brand img{width:132px;height:132px}.login-brand strong{font-size:26px}.login-form{padding:20px 26px 34px}.login-form h1{text-align:center}}
+@media(max-width:680px){.login-card{grid-template-columns:1fr}.login-brand{padding:34px 24px 8px;background:transparent}.login-brand img{width:132px;height:132px}.login-brand strong{font-size:26px}.login-form{padding:20px 26px 34px}.login-form h1,.login-form h2{text-align:center;justify-content:center}}
 .page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
 .page-head h1{margin:0}
 .btn.text{background:transparent;color:var(--primary);box-shadow:none}
@@ -143,6 +146,7 @@ const (
 	iconMoon   = `<svg viewBox="0 0 24 24"><path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.5 8.5 0 1 0 20.5 15.5Z"/></svg>`
 	iconSun    = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`
 	iconTrash  = `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/></svg>`
+	iconCheck  = `<svg viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></svg>`
 	iconX      = `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>`
 )
 
@@ -324,8 +328,6 @@ func (a *app) jsonLD(r *http.Request) string {
 		`"author":{"@type":"Organization","name":"ThowiLabs"}}</script>`
 }
 
-func brandHTML() string { return brandSized(38) }
-
 // brandSized: logo + nombre; en el sidebar el CSS lo pone en su
 // propia columna centrada y protagonista.
 func brandSized(size int) string {
@@ -369,10 +371,21 @@ func (a *app) nav(r *http.Request) string {
 		themeJS + modalJS + confirmDialogHTML(a.csrfToken(r)) + confirmJS
 }
 
-// publicHead: marca + toggle de tema para paginas sin sesion.
-func publicHead() string {
-	return `<div style="display:flex;align-items:flex-start;justify-content:space-between">` + brandHTML() +
-		`<button class="icon-btn" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button></div>` + themeJS
+// loginBrandHTML: columna protagonista del login y de las paginas
+// publicas/autorizacion: logo grande centrado sobre degradado.
+func loginBrandHTML() string {
+	return `<div class="login-brand"><picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
+		`<img src="` + assetURL("logo-192.png") + `" width="168" height="168" alt="ThowiShell"></picture>` +
+		`<strong>ThowiShell</strong><small>Terminal y MCP</small></div>`
+}
+
+// publicPage: tarjeta centrada tipo login para paginas sin sesion y
+// autorizacion OAuth. inner va en la columna derecha.
+func (a *app) publicPage(r *http.Request, title, inner string) string {
+	return a.pageHeadClass(r, title, "login-page") +
+		`<div class="login"><button class="icon-btn theme-corner" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button>` +
+		`<div class="login-card">` + loginBrandHTML() +
+		`<div class="login-form">` + inner + `</div></div></div>` + themeJS + `</body></html>`
 }
 
 func (a *app) renderLogin(w http.ResponseWriter, r *http.Request, next, errMsg string) {
@@ -380,9 +393,7 @@ func (a *app) renderLogin(w http.ResponseWriter, r *http.Request, next, errMsg s
 	var b strings.Builder
 	b.WriteString(a.pageHeadClass(r, "Entrar", "login-page", a.jsonLD(r)))
 	b.WriteString(`<div class="login"><button class="icon-btn theme-corner" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button>` +
-		`<div class="login-card"><div class="login-brand"><picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
-		`<img src="` + assetURL("logo-192.png") + `" width="168" height="168" alt="ThowiShell"></picture>` +
-		`<strong>ThowiShell</strong><small>Terminal y MCP</small></div><div class="login-form"><h1>Entrar</h1>`)
+		`<div class="login-card">` + loginBrandHTML() + `<div class="login-form"><h1>Entrar</h1>`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}

@@ -220,14 +220,14 @@ func (a *app) oauthAuthorizePage(w http.ResponseWriter, r *http.Request) {
 	for _, k := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope", "resource"} {
 		hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(q.Get(k)) + `">`
 	}
-	body := a.pageHead(r, "Autorizar") + `<div class="login">` + publicHead() + `<div class="card">` +
-		`<h2>Autorizar a ` + html.EscapeString(name) + `</h2>` +
-		`<p class="muted">Tendra acceso total a esta maquina con los privilegios del proceso: terminal, archivos y comandos.</p>` +
-		`<form method="post" action="/oauth/authorize">` + hidden +
-		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-		`<button class="btn" name="decision" value="allow" type="submit" style="width:100%;justify-content:center;margin-bottom:10px">Autorizar</button>` +
-		`<button class="btn ghost" name="decision" value="deny" type="submit" style="width:100%;justify-content:center">Denegar</button>` +
-		`</form></div></div></body></html>`
+	body := a.publicPage(r, "Autorizar",
+		`<h2>Autorizar a `+html.EscapeString(name)+`</h2>`+
+			`<p class="muted">Tendra acceso total a esta maquina con los privilegios del proceso: terminal, archivos y comandos.</p>`+
+			`<form method="post" action="/oauth/authorize">`+hidden+
+			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
+			`<button class="btn" name="decision" value="allow" type="submit" style="width:100%;justify-content:center;margin-bottom:10px">`+iconCheck+`Autorizar</button>`+
+			`<button class="btn ghost" name="decision" value="deny" type="submit" style="width:100%;justify-content:center">`+iconX+`Denegar</button>`+
+			`</form>`)
 	_, _ = w.Write([]byte(body))
 }
 

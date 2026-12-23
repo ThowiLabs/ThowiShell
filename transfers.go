@@ -80,9 +80,7 @@ func (a *app) linkPage(w http.ResponseWriter, r *http.Request, status int, title
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(a.pageHead(r, title) +
-		`<main class="login">` + publicHead() + `<div class="card">` + body +
-		`</div></main></body></html>`))
+	_, _ = w.Write([]byte(a.publicPage(r, title, body)))
 }
 
 const iconUpload = `<svg viewBox="0 0 24 24"><path d="M12 16V4m0 0 4 4m-4-4L8 8"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>`

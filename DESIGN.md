@@ -77,12 +77,17 @@ claro y oscuro.
   flechas ←/→ ajustan. En móvil no hay arrastre.
 - En escritorio el menú colapsa la sidebar; en móvil (≤760px) la
   sidebar es overlay con scrim que cierra al tocar fuera.
-- La navegación de la sidebar **se desplaza** cuando no cabe
-  (`.nav` con `overflow-y:auto`, marca y «Salir» fijos): la
-  scrollbar es fina e **invisible en reposo** y se revela al pasar
-  el mouse sobre la sidebar o al enfocarla con teclado, con el
-  token `--outline` (claro y oscuro). En táctil el desplazamiento
-  funciona igual, sin depender del hover.
+- La sidebar **completa se desplaza como un solo bloque** cuando
+  no cabe (marca, navegación, «Salir» y versión; contenedor
+  `.sidebar-scroll` con `overflow-y:auto`, nunca solo la zona de
+  links): una sola scrollbar global, fina (8px), redondeada tipo
+  píldora flotante, **invisible en reposo** y revelada con
+  transición suave al pasar el mouse sobre la sidebar o al
+  enfocarla con teclado, en morado `--primary` semitransparente
+  que se intensifica al pasar el mouse sobre la propia perilla
+  (claro y oscuro, Firefox y WebKit). El handle de redimensionar
+  queda fuera del área de la perilla para no taparla. En táctil
+  el desplazamiento funciona igual, sin depender del hover.
 - Contenido a todo el ancho útil (`main` con padding lateral fluido);
   la terminal usa el ancho completo.
 - Encabezado de página: título a la izquierda y acción principal

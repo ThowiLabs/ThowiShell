@@ -22,7 +22,8 @@ main{padding:20px;max-width:1100px;margin:0 auto;width:100%}
 .card{background:#131316;border:1px solid #2e2e33;border-radius:16px;padding:20px;margin-bottom:16px}
 label{display:block;font-size:13px;color:#a1a1a6;margin:0 0 6px}
 input,select{width:100%;padding:11px 12px;border-radius:10px;border:1px solid #2e2e33;background:#1d1d20;color:#f5f5f7;font-size:15px;margin-bottom:14px}
-.btn{display:inline-flex;align-items:center;gap:6px;background:#0071e3;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;white-space:nowrap;line-height:1.2;background:#0071e3;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer}
+.btn svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .btn.ghost{background:#1d1d20;color:#f5f5f7}
 .btn.danger{background:#3a1414;color:#ff6961}
 .err{background:#3a1414;color:#ff6961;border-radius:10px;padding:11px 14px;margin-bottom:14px}
@@ -30,7 +31,9 @@ input,select{width:100%;padding:11px 12px;border-radius:10px;border:1px solid #2
 code,pre{font-family:ui-monospace,Menlo,Consolas,monospace}
 pre{background:#1d1d20;border:1px solid #2e2e33;border-radius:12px;padding:14px;overflow:auto;font-size:13px}
 table{width:100%;border-collapse:collapse}td,th{padding:10px 8px;border-bottom:1px solid #2e2e33;text-align:left;font-size:14px}
-#term{height:calc(100vh - 150px);background:#0a0a0c;border:1px solid #2e2e33;border-radius:16px;padding:10px}
+#term{height:calc(100vh - 150px);background:#0a0a0c;border:1px solid #2e2e33;border-radius:16px;padding:10px;overflow:hidden}
+#term .xterm,#term .xterm-viewport,#term .xterm-screen{scrollbar-width:none;-ms-overflow-style:none}
+#term .xterm-viewport::-webkit-scrollbar,#term::-webkit-scrollbar{display:none;width:0;height:0}
 .login{max-width:420px;margin:10vh auto;padding:0 20px}
 h1{font-size:22px;margin:0 0 16px}h2{font-size:16px;margin:0 0 12px}
 .muted{color:#a1a1a6;font-size:13px}

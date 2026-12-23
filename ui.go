@@ -63,6 +63,7 @@ var pageDescriptions = map[string]string{
 	"Descargas":  "Enlaces de descarga de ThowiShell: hasta 2 GiB, expiran en 24 horas.",
 	"Procesos":   "Procesos en segundo plano de ThowiShell: iniciar, ver logs y detener.",
 	"Dashboard":  "Dashboard de ThowiShell: CPU, RAM, disco y GPU en vivo, con totales de tokens, tuneles, procesos y clientes.",
+	"Conexiones": "Conexiones OAuth de ThowiShell: renombra o elimina los clientes MCP autorizados.",
 	"Conectar":   "Conecta Claude, Codex, Muse u otro cliente MCP a ThowiShell por OAuth o token.",
 	"Autorizar":  "Autoriza un cliente MCP en ThowiShell (terminal web y servidor MCP).",
 	"Secreto":    "Guarda un secreto cifrado en ThowiShell sin compartirlo con la IA.",

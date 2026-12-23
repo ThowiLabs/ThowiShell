@@ -225,7 +225,7 @@ func TestOAuthPKCE(t *testing.T) {
 		"client_id": {clientID}, "redirect_uri": {"http://127.0.0.1:9999/callback"},
 		"response_type": {"code"}, "code_challenge": {challenge},
 		"code_challenge_method": {"S256"}, "state": {"xyz"},
-		"decision": {"allow"}, "_csrf": {csrf},
+		"decision": {"allow"}, "_csrf": {csrf}, "connection_name": {"Conexion de prueba"},
 	})
 	loc := resp.Header.Get("Location")
 	resp.Body.Close()

@@ -46,6 +46,7 @@ document.getElementById('confirm-title').textContent=b.getAttribute('data-confir
 document.getElementById('confirm-text').textContent=b.getAttribute('data-confirm-text')||'';
 document.getElementById('confirm-ok').textContent=b.getAttribute('data-confirm-label')||'Eliminar';
 document.getElementById('confirm-form').action=b.getAttribute('data-confirm-action');
+var cc=document.getElementById('confirm-client');if(cc)cc.value=b.getAttribute('data-confirm-client')||'';
 document.getElementById('confirm-ok').className='btn '+(b.getAttribute('data-confirm-class')||'danger');
 d.classList.add('open');document.getElementById('confirm-cancel').focus();});
 document.addEventListener('click',function(e){

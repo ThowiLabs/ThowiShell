@@ -106,6 +106,18 @@ claro y oscuro.
 - Aplica a: login, autorizar OAuth, llenar secreto, subir archivo,
   responder pregunta y errores de esos enlaces. Nada de tarjeta
   pegada a una esquina ni logo diminuto en un encabezado suelto.
+- Autorizar OAuth pide además el **nombre de la conexión**: campo
+  obligatorio prellenado con el nombre guardado o el del cliente
+  (ChatGPT, Muse…), editable, antes de Autorizar/Denegar. Ese
+  nombre identifica la conexión en el panel; si el cliente se
+  reconecta, se actualiza al autorizar de nuevo.
+- Página **Conexiones** (sidebar, junto a Tokens): lista de
+  conexiones OAuth autorizadas con nombre, cliente original, fecha
+  de autorización, último uso y estado (Activa/Vencida). Renombrar
+  con botón + modal (nunca formulario inline); eliminar con
+  confirmación Material que nombra la conexión y revoca sus tokens
+  de inmediato. Estado vacío minimalista. El rectángulo de clientes
+  conectados del Dashboard enlaza a Conexiones.
 
 ## Minimalismo
 

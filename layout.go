@@ -96,6 +96,7 @@ func (a *app) nav(r *http.Request) string {
 		{Href: "/", Icon: iconGauge, Label: "Dashboard"},
 		{Href: "/terminal", Icon: iconTerm, Label: "Terminal"},
 		{Href: "/tokens", Icon: iconKey, Label: "Tokens"},
+		{Href: "/connections", Icon: iconConn, Label: "Conexiones"},
 		{Href: "/tunnels", Icon: iconGlobe, Label: "Tuneles"},
 		{Href: "/secrets", Icon: iconLock, Label: "Secretos"},
 		{Href: "/downloads", Icon: iconDownload, Label: "Descargas"},

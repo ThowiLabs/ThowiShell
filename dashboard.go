@@ -243,7 +243,7 @@ func (a *app) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	total("/tokens", iconKey, "tokens", "Tokens")
 	total("/tunnels", iconGlobe, "tuneles", "Tuneles")
 	total("/processes", iconProcess, "procesos", "Procesos")
-	total("/connect", iconPlug, "clientes", "Clientes conectados")
+	total("/connections", iconConn, "clientes", "Clientes conectados")
 	b.WriteString(`</div><script src="` + assetURL("dashboard.js") + `"></script></main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))
 }

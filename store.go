@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mcp_tokens (id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, last_used INTEGER);
-CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, name TEXT, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, name TEXT, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL, conn_name TEXT NOT NULL DEFAULT '', authorized INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS oauth_codes (code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client_id TEXT NOT NULL, expires INTEGER NOT NULL, last_used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS secrets (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', ciphertext TEXT NOT NULL DEFAULT '', nonce TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, fill_token_hash TEXT NOT NULL DEFAULT '', fill_expires INTEGER NOT NULL DEFAULT 0, fill_tunnel_id INTEGER NOT NULL DEFAULT 0, wrapped INTEGER NOT NULL DEFAULT 0);
@@ -83,6 +83,13 @@ func openStore(path string) (*store, error) {
 	}
 	// Columnas anadidas despues: en BD viejas no existen aun.
 	_, _ = db.Exec("ALTER TABLE oauth_tokens ADD COLUMN last_used INTEGER NOT NULL DEFAULT 0") // BD viejas
+	// Nombre de conexion y fecha de autorizacion por cliente OAuth.
+	_, _ = db.Exec("ALTER TABLE oauth_clients ADD COLUMN conn_name TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE oauth_clients ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0")
+	// Conexiones vivas de BD viejas: nombre por defecto = nombre del
+	// cliente y autorizada desde su registro, sin perder tokens.
+	_, _ = db.Exec(`UPDATE oauth_clients SET conn_name=COALESCE(name,'') WHERE conn_name=''`)
+	_, _ = db.Exec(`UPDATE oauth_clients SET authorized=created WHERE authorized=0 AND EXISTS(SELECT 1 FROM oauth_tokens WHERE client_id=oauth_clients.client_id)`)
 	for _, col := range []string{
 		"fill_token_hash TEXT NOT NULL DEFAULT ''",
 		"fill_expires INTEGER NOT NULL DEFAULT 0",

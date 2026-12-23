@@ -102,16 +102,18 @@ func (a *app) oauthRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 type oauthClient struct {
-	ID   string
-	Name string
-	URIs []string
+	ID         string
+	Name       string
+	ConnName   string // nombre de la conexion puesto por el usuario
+	Authorized int64
+	URIs       []string
 }
 
 func (a *app) loadClient(id string) (oauthClient, bool) {
 	var c oauthClient
 	var uris string
-	err := a.store.db.QueryRow(`SELECT client_id,name,redirect_uris FROM oauth_clients WHERE client_id=?`, id).
-		Scan(&c.ID, &c.Name, &uris)
+	err := a.store.db.QueryRow(`SELECT client_id,COALESCE(name,''),conn_name,authorized,redirect_uris FROM oauth_clients WHERE client_id=?`, id).
+		Scan(&c.ID, &c.Name, &c.ConnName, &c.Authorized, &uris)
 	if err != nil {
 		return c, false
 	}
@@ -163,8 +165,13 @@ func (a *app) loadCIMD(id string) (oauthClient, bool) {
 		}
 	}
 	uris, _ := json.Marshal(doc.RedirectURIs)
-	_, _ = a.store.db.Exec(`INSERT OR REPLACE INTO oauth_clients(client_id,name,redirect_uris,created) VALUES(?,?,?,?)`,
+	// Upsert sin pisar conn_name/authorized/created de una conexion ya
+	// autorizada (INSERT OR REPLACE los borraria).
+	_, _ = a.store.db.Exec(`INSERT INTO oauth_clients(client_id,name,redirect_uris,created) VALUES(?,?,?,?) ON CONFLICT(client_id) DO UPDATE SET name=excluded.name, redirect_uris=excluded.redirect_uris`,
 		id, doc.ClientName, string(uris), time.Now().Unix())
+	if c, ok := a.loadClient(id); ok {
+		return c, true
+	}
 	return oauthClient{ID: id, Name: doc.ClientName, URIs: doc.RedirectURIs}, true
 }
 
@@ -210,24 +217,46 @@ func (a *app) oauthAuthorizePage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		return
 	}
-	q := r.URL.Query()
+	a.renderAuthorize(w, r, client, r.URL.Query(), "", http.StatusOK)
+}
+
+// renderAuthorize: tarjeta centrada tipo login con el nombre de la
+// conexion editable (prellenado con el ya guardado o el del cliente)
+// y los botones Autorizar/Denegar. values conserva los parametros
+// OAuth al re-renderizar tras un nombre invalido.
+func (a *app) renderAuthorize(w http.ResponseWriter, r *http.Request, client oauthClient, values url.Values, errMsg string, status int) {
 	name := client.Name
 	if name == "" {
 		name = client.ID
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	connName := values.Get("connection_name")
+	if connName == "" && errMsg == "" {
+		connName = client.ConnName
+		if connName == "" {
+			connName = client.Name
+		}
+	}
 	hidden := ""
 	for _, k := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope", "resource"} {
-		hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(q.Get(k)) + `">`
+		hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(values.Get(k)) + `">`
+	}
+	errHTML := ""
+	if errMsg != "" {
+		errHTML = `<div class="err">` + html.EscapeString(errMsg) + `</div>`
 	}
 	body := a.publicPage(r, "Autorizar",
 		`<h2>Autorizar a `+html.EscapeString(name)+`</h2>`+
 			`<p class="muted">Tendra acceso total a esta maquina con los privilegios del proceso: terminal, archivos y comandos.</p>`+
+			errHTML+
 			`<form method="post" action="/oauth/authorize">`+hidden+
 			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
+			`<label>Nombre de la conexion</label>`+
+			`<input name="connection_name" value="`+html.EscapeString(connName)+`" placeholder="Ej. Muse en mi PC" maxlength="80" required autofocus>`+
 			`<button class="btn" name="decision" value="allow" type="submit" style="width:100%;justify-content:center;margin-bottom:10px">`+iconCheck+`Autorizar</button>`+
-			`<button class="btn ghost" name="decision" value="deny" type="submit" style="width:100%;justify-content:center">`+iconX+`Denegar</button>`+
+			`<button class="btn ghost" name="decision" value="deny" type="submit" style="width:100%;justify-content:center" formnovalidate>`+iconX+`Denegar</button>`+
 			`</form>`)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	_, _ = w.Write([]byte(body))
 }
 
@@ -255,6 +284,19 @@ func (a *app) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		params.Set("error", "access_denied")
 		u.RawQuery = params.Encode()
 		http.Redirect(w, r, u.String(), http.StatusSeeOther)
+		return
+	}
+	// Nombre de la conexion obligatorio: identifica esta conexion en
+	// el panel. Si el cliente se reconecta, se actualiza el nombre.
+	connName := strings.TrimSpace(r.Form.Get("connection_name"))
+	if !validConnName(connName) {
+		a.renderAuthorize(w, r, client, r.Form,
+			"Ponle un nombre a la conexion (maximo 80 caracteres).", http.StatusBadRequest)
+		return
+	}
+	if _, err := a.store.db.Exec(`UPDATE oauth_clients SET conn_name=?, authorized=? WHERE client_id=?`,
+		connName, time.Now().Unix(), client.ID); err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
 	code := randToken(32)

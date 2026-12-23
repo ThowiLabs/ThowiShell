@@ -128,6 +128,14 @@ Endpoint: `https://tu-dominio/mcp` (Streamable HTTP). Dos vías:
 OAuth 2.1 con registro dinámico y PKCE, o token Bearer creado en la
 pestaña **Tokens** del panel (guardado como hash, revocable).
 
+Al autorizar por OAuth se pide un **nombre para la conexion**
+(prellenado con el del cliente, editable), para identificarla. La
+pestana **Conexiones** lista las conexiones OAuth autorizadas con
+su nombre, cliente, fecha de autorizacion, ultimo uso y estado;
+ahi se renombran y se eliminan (revoca sus tokens de inmediato).
+El rectangulo de clientes conectados del Dashboard enlaza a
+Conexiones.
+
 Herramientas (30): `list`, `read`, `write`, `edit`, `apply_patch`,
 `glob`, `grep`, `shell`, `webfetch`, `share_file`, `request_upload`,
 `question`, `question_result`, `gpu_info`, `system_info`, `elevated_info`,
@@ -309,7 +317,8 @@ puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
   cabeceras falsificables desde internet. Cookie HttpOnly/SameSite y
   CSRF en panel y terminal. Cerrar sesión pide confirmación Material.
 - Tokens MCP y OAuth guardados como hash SHA-256; los del panel se
-  revocan desde la UI. Códigos OAuth de un solo uso, PKCE S256
+  revocan desde la UI y las conexiones OAuth se eliminan desde
+  **Conexiones**. Códigos OAuth de un solo uso, PKCE S256
   obligatorio, refresh tokens con rotación.
 - El entorno del shell y de `exec` es una lista blanca: nunca hereda
   secretos del proceso.

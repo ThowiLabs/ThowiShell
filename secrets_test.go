@@ -98,14 +98,14 @@ func TestEditGrepGlob(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n// hola mundo\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "sub", "b.txt"), []byte("hola otra vez\nhola\n"), 0o644)
 
-	out, isErr := toolEditFile([]byte(`{"path":"` + filepath.Join(dir, "a.go") + `","old_text":"hola mundo","new_text":"adios"}`))
+	out, isErr := toolEdit([]byte(`{"path":"` + filepath.Join(dir, "a.go") + `","old_text":"hola mundo","new_text":"adios"}`))
 	if isErr {
 		t.Fatal(out)
 	}
-	if _, isErr := toolEditFile([]byte(`{"path":"` + filepath.Join(dir, "sub", "b.txt") + `","old_text":"hola","new_text":"x"}`)); !isErr {
+	if _, isErr := toolEdit([]byte(`{"path":"` + filepath.Join(dir, "sub", "b.txt") + `","old_text":"hola","new_text":"x"}`)); !isErr {
 		t.Fatal("edit con varias coincidencias debe fallar")
 	}
-	if _, isErr := toolEditFile([]byte(`{"path":"` + filepath.Join(dir, "a.go") + `","old_text":"no existe","new_text":"x"}`)); !isErr {
+	if _, isErr := toolEdit([]byte(`{"path":"` + filepath.Join(dir, "a.go") + `","old_text":"no existe","new_text":"x"}`)); !isErr {
 		t.Fatal("edit sin coincidencias debe fallar")
 	}
 	out, isErr = toolGrep([]byte(`{"pattern":"hola","path":"` + dir + `"}`))

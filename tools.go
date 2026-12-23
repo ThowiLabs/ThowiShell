@@ -19,39 +19,8 @@ import (
 	"unicode/utf8"
 )
 
-// Herramientas de agente estilo Gopencode: edit_file, grep, glob,
-// webfetch y system_info. Todo como root, sin scopes.
-
-func toolEditFile(raw json.RawMessage) (string, bool) {
-	var args struct {
-		Path    string `json:"path"`
-		OldText string `json:"old_text"`
-		NewText string `json:"new_text"`
-	}
-	if err := json.Unmarshal(raw, &args); err != nil || args.Path == "" || args.OldText == "" {
-		return "path y old_text son obligatorios", true
-	}
-	info, err := os.Stat(args.Path)
-	if err != nil {
-		return err.Error(), true
-	}
-	data, err := os.ReadFile(args.Path)
-	if err != nil {
-		return err.Error(), true
-	}
-	n := strings.Count(string(data), args.OldText)
-	if n == 0 {
-		return "old_text no encontrado en " + args.Path, true
-	}
-	if n > 1 {
-		return fmt.Sprintf("old_text aparece %d veces en %s; da mas contexto para que sea unico", n, args.Path), true
-	}
-	out := strings.Replace(string(data), args.OldText, args.NewText, 1)
-	if err := os.WriteFile(args.Path, []byte(out), info.Mode().Perm()); err != nil {
-		return err.Error(), true
-	}
-	return "editado " + args.Path, false
-}
+// grep, glob, webfetch y system_info. El resto de archivos va en
+// files.go. Todo como root, sin scopes.
 
 var skipDirs = map[string]bool{".git": true, "node_modules": true}
 
@@ -71,12 +40,17 @@ func toolGrep(raw json.RawMessage) (string, bool) {
 	var args struct {
 		Pattern    string `json:"pattern"`
 		Path       string `json:"path"`
+		Literal    bool   `json:"literal"`
 		MaxResults int    `json:"max_results"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || args.Pattern == "" {
 		return "pattern es obligatorio", true
 	}
-	re, err := regexp.Compile(args.Pattern)
+	pattern := args.Pattern
+	if args.Literal {
+		pattern = regexp.QuoteMeta(pattern)
+	}
+	re, err := regexp.Compile(pattern)
 	if err != nil {
 		return "regex invalida: " + err.Error(), true
 	}
@@ -231,6 +205,7 @@ var (
 func toolWebfetch(raw json.RawMessage) (string, bool) {
 	var args struct {
 		URL      string `json:"url"`
+		Format   string `json:"format"`
 		MaxBytes int    `json:"max_bytes"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || args.URL == "" {
@@ -264,8 +239,18 @@ func toolWebfetch(raw json.RawMessage) (string, bool) {
 	if truncated {
 		text = text[:max]
 	}
-	if strings.Contains(resp.Header.Get("Content-Type"), "html") {
+	format := args.Format
+	if format == "" {
+		format = "markdown"
+	}
+	if format != "markdown" && format != "text" && format != "html" {
+		return "format debe ser markdown, text o html", true
+	}
+	if format != "html" && strings.Contains(resp.Header.Get("Content-Type"), "html") {
 		text = scriptStyleRe.ReplaceAllString(text, " ")
+		if format == "markdown" {
+			text = htmlToMarkdown(text)
+		}
 		text = tagRe.ReplaceAllString(text, "\n")
 		text = html.UnescapeString(text)
 		lines := []string{}
@@ -319,4 +304,38 @@ func toolSystemInfo() (string, bool) {
 			float64(total)/1e9, float64(free)/1e9)
 	}
 	return b.String(), false
+}
+
+var (
+	mdHeadingRe = regexp.MustCompile(`(?is)<h([1-6])[^>]*>(.*?)</h[1-6]>`)
+	mdLinkRe    = regexp.MustCompile(`(?is)<a\s+[^>]*href="([^"]+)"[^>]*>(.*?)</a>`)
+	mdStrongRe  = regexp.MustCompile(`(?is)<(strong|b)>(.*?)</(strong|b)>`)
+	mdEmRe      = regexp.MustCompile(`(?is)<(em|i)>(.*?)</(em|i)>`)
+	mdCodeRe    = regexp.MustCompile(`(?is)<code>(.*?)</code>`)
+	mdLiRe      = regexp.MustCompile(`(?is)<li[^>]*>`)
+	mdBlockRe   = regexp.MustCompile(`(?is)</(p|div|section|article|tr|ul|ol|blockquote)>|<br\s*/?>`)
+)
+
+// htmlToMarkdown: conversion basica (titulos, enlaces, enfasis, listas)
+// antes de quitar el resto de etiquetas.
+func htmlToMarkdown(s string) string {
+	s = mdHeadingRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := mdHeadingRe.FindStringSubmatch(m)
+		n, _ := strconv.Atoi(parts[1])
+		return "\n" + strings.Repeat("#", n) + " " + tagRe.ReplaceAllString(parts[2], "") + "\n"
+	})
+	s = mdLinkRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := mdLinkRe.FindStringSubmatch(m)
+		text := strings.TrimSpace(tagRe.ReplaceAllString(parts[2], ""))
+		if text == "" {
+			text = parts[1]
+		}
+		return "[" + text + "](" + parts[1] + ")"
+	})
+	s = mdStrongRe.ReplaceAllString(s, "**$2**")
+	s = mdEmRe.ReplaceAllString(s, "*$2*")
+	s = mdCodeRe.ReplaceAllString(s, "`$1`")
+	s = mdLiRe.ReplaceAllString(s, "\n- ")
+	s = mdBlockRe.ReplaceAllString(s, "\n")
+	return s
 }

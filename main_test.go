@@ -116,14 +116,14 @@ func TestMCPConToken(t *testing.T) {
 	}
 	out := mcpCall(t, srv, tok, "tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 15 {
-		t.Fatalf("esperaba 15 herramientas: %v", out)
+	if len(tools) != 24 {
+		t.Fatalf("esperaba 24 herramientas: %v", out)
 	}
 	out = mcpCall(t, srv, tok, "tools/call", map[string]any{
-		"name": "exec", "arguments": map[string]any{"command": "echo hola-thowishell"}})
+		"name": "shell", "arguments": map[string]any{"command": "echo hola-thowishell"}})
 	text := out["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(text, "hola-thowishell") {
-		t.Fatalf("exec: %q", text)
+		t.Fatalf("shell: %q", text)
 	}
 	// Token invalido: 401.
 	req, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))

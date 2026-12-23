@@ -48,10 +48,32 @@ Endpoint: `https://tu-dominio/mcp` (Streamable HTTP). Dos vías:
 OAuth 2.1 con registro dinámico y PKCE, o token Bearer creado en la
 pestaña **Tokens** del panel (guardado como hash, revocable).
 
-Herramientas: `exec`, `read_file`, `write_file`, `list_dir`,
-`edit_file`, `grep`, `glob`, `webfetch`, `system_info`,
+Herramientas (24): `list`, `read`, `write`, `edit`, `apply_patch`,
+`glob`, `grep`, `shell`, `webfetch`, `share_file`, `request_upload`,
+`question`, `question_result`, `gpu_info`, `system_info`,
 `tunnel_create`, `tunnel_list`, `tunnel_stop`,
-`secret_request`, `secret_list`, `secret_delete`. Todo como root.
+`secret_request`, `secret_list`, `secret_delete`,
+`download_create`, `download_list`, `download_revoke`. Todo como root.
+
+- `read` va por secciones con números de línea; `apply_patch` aplica
+  diffs multi-archivo todo o nada; `webfetch` devuelve markdown por
+  defecto; `share_file` trae un archivo/imagen al cliente (máx 10 MiB).
+- `request_upload` y `question` generan una URL temporal con token de
+  un solo uso (30 min, sin login; `APP_URL` o túnel Gradio propio que
+  se detiene al terminar). Subida máxima 2 GiB en streaming.
+- `gpu_info` detecta GPU/CUDA por entorno, comandos (`nvidia-smi`,
+  `nvcc`, `rocm-smi`... en PATH y rutas conocidas), `/dev/nvidia*`,
+  librerías y torch, con pistas si no se detecta. No falla sin GPU.
+
+## Enlaces de descarga
+
+`download_create` genera un enlace público para un archivo de hasta
+2 GiB, válido máximo 24 h con descargas ilimitadas hasta expirar (no
+muere al descargar) y soporte Range. Se administra con
+`download_list`/`download_revoke` o en la pestaña **Descargas** del
+panel (`/downloads`), donde también se crea y se copia la URL. El
+token se guarda cifrado con la `APP_KEY` para que el panel pueda
+mostrar la URL; por MCP la URL solo sale al crear el enlace.
 
 ## Secretos
 
@@ -77,7 +99,7 @@ entonces no se puede usar.
   la contraseña del admin, los permanentes viejos ya no se podrán
   descifrar.
 
-El agente usa un secreto con `exec` y `env_secrets: ["HF_TOKEN"]`:
+El agente usa un secreto con `shell` y `env_secrets: ["HF_TOKEN"]`:
 se inyecta como variable de entorno del comando, sin pasar por el
 comando ni por la respuesta. `secret_list` solo devuelve metadatos.
 

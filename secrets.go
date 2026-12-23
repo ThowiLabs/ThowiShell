@@ -24,7 +24,7 @@ import (
 // temporal de un solo uso (30 min, sin login) y Yahir pega el valor
 // ahi. El panel /secrets logueado sigue para gestionar. Se guarda cifrado
 // AES-256-GCM en SQLite y solo se inyecta como variable de entorno en
-// exec (env_secrets), sin pasar por el comando ni por la respuesta.
+// shell (env_secrets), sin pasar por el comando ni por la respuesta.
 //
 // Temporal: clave derivada de la APP_KEY persistida, expira en <=24 h.
 // Permanente: clave Argon2id derivada de la contrasena del admin; solo
@@ -328,7 +328,7 @@ func (a *app) deleteSecret(name string) bool {
 	return n > 0
 }
 
-// secretValue descifra para inyectar en exec. Nunca se devuelve al agente.
+// secretValue descifra para inyectar en shell. Nunca se devuelve al agente.
 func (a *app) secretValue(name string) (string, error) {
 	if !validSecretName(name) {
 		return "", fmt.Errorf("nombre de secreto invalido: %s", name)
@@ -488,10 +488,25 @@ func (a *app) scheduleTunnelRemove(id int64) {
 	if id <= 0 {
 		return
 	}
+	a.removingMu.Lock()
+	if a.removing == nil {
+		a.removing = map[int64]bool{}
+	}
+	a.removing[id] = true
+	a.removingMu.Unlock()
 	go func() {
 		time.Sleep(1500 * time.Millisecond)
 		a.tm().remove(id)
+		a.removingMu.Lock()
+		delete(a.removing, id)
+		a.removingMu.Unlock()
 	}()
+}
+
+func (a *app) tunnelRemoving(id int64) bool {
+	a.removingMu.Lock()
+	defer a.removingMu.Unlock()
+	return a.removing[id]
 }
 
 // cleanupExpiredFill invalida enlaces vencidos y detiene su tunel propio.
@@ -554,20 +569,14 @@ func (a *app) fillSecret(token, name, value string) (secretRow, error) {
 // activo al mismo puerto sin apropiarselo, o crea uno propio que se
 // detendra al guardar/expirar).
 func (a *app) fillBaseURL(secretID int64) (string, error) {
-	if a.cfg.AppURL != "" {
-		return a.cfg.AppURL, nil
-	}
-	for _, t := range a.tm().list() {
-		if t.Port == a.cfg.Port && t.Status == "activo" && t.URL != "" {
-			return strings.TrimSuffix(t.URL, "/"), nil
-		}
-	}
-	t, err := a.tm().create(fmt.Sprintf("secreto-%d", secretID), a.cfg.Port)
+	base, tunnelID, err := a.acquirePublicBase(fmt.Sprintf("secreto-%d", secretID))
 	if err != nil {
-		return "", fmt.Errorf("no se pudo crear el tunel temporal: %v", err)
+		return "", err
 	}
-	_, _ = a.store.db.Exec(`UPDATE secrets SET fill_tunnel_id=? WHERE id=?`, t.ID, secretID)
-	return strings.TrimSuffix(t.URL, "/"), nil
+	if tunnelID > 0 {
+		_, _ = a.store.db.Exec(`UPDATE secrets SET fill_tunnel_id=? WHERE id=?`, tunnelID, secretID)
+	}
+	return base, nil
 }
 
 func fillPage(w http.ResponseWriter, status int, body string) {
@@ -656,7 +665,7 @@ func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 		"fill_expires": fillExpires,
 		"mensaje": "Dale esta URL al usuario para que pegue el valor sin iniciar sesion; " +
 			"expira en 30 minutos y es de un solo uso. No veras el valor; " +
-			"usalo despues con exec y env_secrets:[\"" + row.Name + "\"].",
+			"usalo despues con shell y env_secrets:[\"" + row.Name + "\"].",
 	})
 	return string(out), false
 }

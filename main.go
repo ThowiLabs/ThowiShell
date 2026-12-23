@@ -126,6 +126,9 @@ type app struct {
 	// Clave de secretos permanentes: solo en memoria tras login.
 	secretsMu sync.Mutex
 	permKey   []byte
+	// Tuneles propios en vias de detencion: no reutilizarlos.
+	removingMu sync.Mutex
+	removing   map[int64]bool
 }
 
 func main() {
@@ -162,7 +165,8 @@ func run(args []string) error {
 	a := &app{cfg: cfg, store: st, limit: newRateLimiter()}
 	a.tunnels = newTunnelManager(st)
 	a.cleanupExpiredFill() // enlaces vencidos: fuera token y tunel propio
-	a.tunnels.relaunch()   // los tuneles activos se relanzan solos
+	a.cleanupExpiredLinks()
+	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
 	a.term = terminal.HTTP{
 		Manager: terminal.New(terminal.Config{Shell: "/bin/bash", Cwd: home, MaxSessions: 8, IdleTimeout: 30 * time.Minute}),
@@ -184,6 +188,7 @@ func run(args []string) error {
 	go func() { // limpieza de enlaces de secreto vencidos y temporales
 		for range time.Tick(time.Minute) {
 			a.cleanupExpiredFill()
+			a.cleanupExpiredLinks()
 			a.purgeExpiredSecrets()
 		}
 	}()
@@ -210,6 +215,14 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /secrets", a.requireAuth(a.createSecretHandler))
 	mux.HandleFunc("POST /secrets/save/{id}", a.requireAuth(a.saveSecretHandler))
 	mux.HandleFunc("POST /secrets/delete/{id}", a.requireAuth(a.deleteSecretHandler))
+	mux.HandleFunc("GET /upload/{token}", a.uploadPage)
+	mux.HandleFunc("POST /upload/{token}", a.uploadSubmit)
+	mux.HandleFunc("GET /question/{token}", a.questionPage)
+	mux.HandleFunc("POST /question/{token}", a.questionSubmit)
+	mux.HandleFunc("GET /download/{token}", a.downloadServe)
+	mux.HandleFunc("GET /downloads", a.requireAuth(a.downloadsPage))
+	mux.HandleFunc("POST /downloads", a.requireAuth(a.createDownloadHandler))
+	mux.HandleFunc("POST /downloads/revoke/{id}", a.requireAuth(a.revokeDownloadHandler))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
 	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))

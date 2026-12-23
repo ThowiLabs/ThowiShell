@@ -267,3 +267,28 @@ claro y oscuro.
   cada 2 s sin recargar. Sin librerías externas ni base64.
 - La versión del binario se muestra discreta al pie del sidebar
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
+
+
+## Estructura del frontend
+
+- `templates/head.html`: head compartido (SEO, favicon, manifest,
+  Open Graph/Twitter, tema). `templates/sidebar.html`: sidebar +
+  topbar. `templates/confirm.html`: dialogo de confirmacion
+  Material. `templates/public.html`: tarjeta centrada de login,
+  paginas publicas y autorizacion OAuth. Se cargan con
+  `html/template` embebido desde `layout.go`; cada pagina solo
+  aporta su contenido.
+- `assets/app.css`: todo el CSS del panel. `assets/app.js`: tema,
+  sidebar redimensionable, modales, confirmaciones y copiar.
+  JS por pagina solo si hace falta: `assets/terminal.js`,
+  `assets/metrics.js`, `assets/processes.js`.
+- Todo se sirve desde `/assets/...` con `go:embed`, hash en la URL
+  (`?v=`) y cache immutable. Sin base64. El binario sigue estatico.
+- Regla: nada de CSS/JS incrustado en paginas ni textos gigantes en
+  `ui.go` (handlers + datos). Unica excepcion: el script minimo
+  anti-parpadeo del tema en el head.
+- Botones de copiar: `data-copy="texto"` y el helper de `app.js`.
+  `navigator.clipboard` solo existe en contexto seguro (https o
+  localhost); en http de LAN se usa fallback con textarea temporal
+  y `execCommand`. Al copiar, el boton muestra una palomita unos
+  1,6 s; si falla, aviso breve y la URL seleccionable.

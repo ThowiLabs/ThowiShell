@@ -378,4 +378,11 @@
   }
 
   window.ThowiTerminal = { mount: mount };
+
+  // Auto-montaje en la pagina de terminal: #term con data-csrf.
+  var el = document.getElementById('term');
+  if (el && el.dataset.csrf !== undefined) {
+    window.__thowiTerm = mount(el, { base: '/terminal', csrf: el.dataset.csrf });
+    if (window.__thowiPaintTheme) window.__thowiPaintTheme();
+  }
 })();

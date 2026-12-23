@@ -637,8 +637,8 @@ func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, ok
 			url := a.downloadURL(d)
 			copyBtn := ""
 			if url != "" && d.Status == "activo" {
-				copyBtn = `<button class="btn ghost" type="button" title="Copiar URL" onclick="navigator.clipboard.writeText('` +
-					html.EscapeString(url) + `')">` + iconCopy + `</button> `
+				copyBtn = `<button class="btn ghost" type="button" title="Copiar URL" aria-label="Copiar URL" data-copy="` +
+					html.EscapeString(url) + `">` + iconCopy + `</button> `
 			}
 			b.WriteString(`<tr><td><code>` + html.EscapeString(d.Name) + `</code><br><span class="muted">` + html.EscapeString(d.Path) + `</span></td>` +
 				`<td>` + strconv.FormatInt(d.Size, 10) + `</td>` +

@@ -42,6 +42,18 @@ var faviconICO []byte
 //go:embed assets/site.webmanifest
 var siteManifest []byte
 
+//go:embed assets/app.css
+var appCSS []byte
+
+//go:embed assets/app.js
+var appJS []byte
+
+//go:embed assets/metrics.js
+var metricsJS []byte
+
+//go:embed assets/processes.js
+var processesJS []byte
+
 type staticAsset struct {
 	body  []byte
 	ctype string
@@ -68,6 +80,10 @@ func init() {
 	// terminal.js con hash en la URL: sin esto el navegador cachea
 	// el JS un dia y un arreglo del cliente no llega al recargar.
 	add("terminal.js", terminalJS, "text/javascript; charset=utf-8")
+	add("app.css", appCSS, "text/css; charset=utf-8")
+	add("app.js", appJS, "text/javascript; charset=utf-8")
+	add("metrics.js", metricsJS, "text/javascript; charset=utf-8")
+	add("processes.js", processesJS, "text/javascript; charset=utf-8")
 }
 
 // assetURL lleva ?v=<hash> para poder cachear un ano como immutable:

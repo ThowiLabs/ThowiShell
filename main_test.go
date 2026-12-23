@@ -85,7 +85,11 @@ func TestLoginYTerminalAuth(t *testing.T) {
 	resp, _ = c.Get(srv.URL + "/")
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if !strings.Contains(string(body), "ThowiTerminal.mount") {
+	if !strings.Contains(string(body), `id="term" data-csrf=`) ||
+		!strings.Contains(string(body), "terminal.js?v=") ||
+		!strings.Contains(string(body), "app.css?v=") ||
+		!strings.Contains(string(body), "app.js?v=") ||
+		strings.Contains(string(body), "<style>") {
 		t.Fatal("la pagina principal debe montar la terminal")
 	}
 }

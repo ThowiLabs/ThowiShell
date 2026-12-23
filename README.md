@@ -155,6 +155,16 @@ devuelve la URL publica, `tunnel_list` lista y `tunnel_stop` detiene
 por `id`. Ojo: la URL publica no lleva la proteccion del panel; quien
 la tenga entra al servicio publicado.
 
+## Panel
+
+Diseno Material 3 claro/oscuro (tema persistido). Regla de diseno: las
+paginas solo listan y muestran un boton de crear; el formulario aparece
+en un modal a todo el ancho de contenido (cierra con X, clic fuera o
+Escape, y se reabre si el envio da error). Asi en Tokens, Tuneles,
+Secretos (incluidas las solicitudes pendientes) y Descargas. Las
+paginas publicas sin login (llenar secreto, subir archivo, pregunta)
+muestran su formulario directo, porque ahi el formulario es la pagina.
+
 ## Seguridad
 
 - Login con Argon2id, rate limit, cookie HttpOnly/SameSite y CSRF en

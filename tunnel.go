@@ -325,21 +325,25 @@ const (
 )
 
 func (a *app) tunnelsPage(w http.ResponseWriter, r *http.Request) {
-	a.renderTunnels(w, r, "")
+	a.renderTunnels(w, r, "", false)
 }
 
-func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg string) {
+func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg string, openCreate bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Tuneles") + a.nav(r) + `<main><h1>Tuneles</h1>`)
+	b.WriteString(pageHead("Tuneles") + a.nav(r) + `<main>` +
+		`<div class="page-head"><h1>Tuneles</h1>` +
+		`<button class="btn" type="button" data-open-modal="modal-tunel">` + iconPlus + `Crear tunel</button></div>`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
-	b.WriteString(`<div class="card"><form method="post" action="/tunnels">` +
-		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-		`<label>Puerto local</label><input name="port" type="number" min="1" max="65535" placeholder="3000" required>` +
-		`<label>Nombre</label><input name="name" placeholder="opcional">` +
-		`<button class="btn" type="submit">` + iconPlus + `Crear tunel</button></form></div>`)
+	b.WriteString(modalHTML("modal-tunel", "Crear tunel", openCreate,
+		`<form method="post" action="/tunnels">`+
+			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
+			`<label>Puerto local</label><input name="port" type="number" min="1" max="65535" placeholder="3000" value="`+html.EscapeString(r.FormValue("port"))+`" required>`+
+			`<label>Nombre</label><input name="name" placeholder="opcional" value="`+html.EscapeString(r.FormValue("name"))+`">`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">`+iconPlus+`Crear tunel</button></div></form>`))
 	tunnels := a.tm().list()
 	if len(tunnels) > 0 {
 		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Puerto</th><th>URL publica</th><th>Estado</th><th></th></tr>`)
@@ -369,6 +373,8 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 				`<button class="btn danger" type="submit" title="Eliminar">` + iconTrash + `</button></form></td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
+	} else {
+		b.WriteString(`<div class="card muted">Sin tuneles todavia.</div>`)
 	}
 	b.WriteString(`</main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))
@@ -378,12 +384,12 @@ func (a *app) createTunnel(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.Atoi(strings.TrimSpace(r.FormValue("port")))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
-		a.renderTunnels(w, r, "Puerto invalido.")
+		a.renderTunnels(w, r, "Puerto invalido.", true)
 		return
 	}
 	if _, err := a.tm().create(strings.TrimSpace(r.FormValue("name")), port); err != nil {
 		w.WriteHeader(http.StatusBadGateway)
-		a.renderTunnels(w, r, err.Error())
+		a.renderTunnels(w, r, err.Error(), true)
 		return
 	}
 	http.Redirect(w, r, "/tunnels", http.StatusSeeOther)
@@ -401,7 +407,7 @@ func (a *app) tunnelAction(w http.ResponseWriter, r *http.Request) {
 		if err := a.tm().start(row, true); err != nil {
 			a.store.setTunnelDesired(id, false)
 			w.WriteHeader(http.StatusBadGateway)
-			a.renderTunnels(w, r, err.Error())
+			a.renderTunnels(w, r, err.Error(), false)
 			return
 		}
 	case "stop":

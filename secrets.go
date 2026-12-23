@@ -370,14 +370,17 @@ func (a *app) secretValue(name string) (string, error) {
 const iconLock = `<svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`
 
 func (a *app) secretsPage(w http.ResponseWriter, r *http.Request) {
-	a.renderSecrets(w, r, "", "")
+	a.renderSecrets(w, r, "", "", "")
 }
 
-func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMsg string) {
+// openModal: id del modal a reabrir tras un error al enviar, o "".
+func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMsg, openModal string) {
 	secrets := a.listSecrets()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Secretos") + a.nav(r) + `<main><h1>Secretos</h1>`)
+	b.WriteString(pageHead("Secretos") + a.nav(r) + `<main>` +
+		`<div class="page-head"><h1>Secretos</h1>` +
+		`<button class="btn" type="button" data-open-modal="modal-secreto-nuevo">` + iconPlus + `Nuevo secreto</button></div>`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
@@ -391,32 +394,53 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 		b.WriteString(`<div class="err">Secretos permanentes bloqueados: cierra sesion y vuelve a iniciar sesion para desbloquearlos.</div>`)
 	}
 	csrf := `<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">`
+	pending := 0
 	for _, s := range secrets {
 		if s.Status != "pendiente" {
 			continue
 		}
+		pending++
 		exp := ""
 		if s.Expires > 0 {
 			exp = ` · expira ` + time.Unix(s.Expires, 0).Format("2006-01-02 15:04")
+		}
+		modalID := "modal-secreto-" + strconv.FormatInt(s.ID, 10)
+		nameVal := s.Name
+		if openModal == modalID && r.FormValue("name") != "" {
+			nameVal = r.FormValue("name")
 		}
 		b.WriteString(`<div class="card"><h2>` + iconLock + ` Solicitud pendiente</h2>`)
 		if s.Description != "" {
 			b.WriteString(`<p class="muted">` + html.EscapeString(s.Description) + `</p>`)
 		}
 		b.WriteString(`<p class="muted">Tipo: ` + html.EscapeString(s.Kind) + exp + `</p>` +
-			`<form method="post" action="/secrets/save/` + strconv.FormatInt(s.ID, 10) + `">` + csrf +
-			`<input type="hidden" name="kind" value="` + html.EscapeString(s.Kind) + `">` +
-			`<input type="hidden" name="description" value="` + html.EscapeString(s.Description) + `">` +
-			`<label>Nombre de variable</label><input name="name" value="` + html.EscapeString(s.Name) + `" required>` +
-			`<label>Valor</label><input name="value" type="password" autocomplete="off" required>` +
-			`<button class="btn" type="submit">` + iconKey + `Guardar</button></form></div>`)
+			`<button class="btn" type="button" data-open-modal="` + modalID + `">` + iconKey + `Completar</button></div>`)
+		b.WriteString(modalHTML(modalID, "Solicitud pendiente", openModal == modalID,
+			`<form method="post" action="/secrets/save/`+strconv.FormatInt(s.ID, 10)+`">`+csrf+
+				`<input type="hidden" name="kind" value="`+html.EscapeString(s.Kind)+`">`+
+				`<input type="hidden" name="description" value="`+html.EscapeString(s.Description)+`">`+
+				`<label>Nombre de variable</label><input name="name" value="`+html.EscapeString(nameVal)+`" required>`+
+				`<label>Valor</label><input name="value" type="password" autocomplete="off" required>`+
+				`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+				`<button class="btn" type="submit">`+iconKey+`Guardar</button></div></form>`))
 	}
-	b.WriteString(`<div class="card"><h2>Nuevo secreto</h2>` +
-		`<form method="post" action="/secrets">` + csrf +
-		`<label>Nombre de variable</label><input name="name" placeholder="HF_TOKEN" required>` +
-		`<label>Tipo</label><select name="kind"><option value="temporal">Temporal (24 h)</option><option value="permanente">Permanente</option></select>` +
-		`<label>Valor</label><input name="value" type="password" autocomplete="off" required>` +
-		`<button class="btn" type="submit">` + iconPlus + `Crear</button></form></div>`)
+	kindSel := func(kind string) string {
+		if openModal == "modal-secreto-nuevo" && r.FormValue("kind") == kind {
+			return " selected"
+		}
+		return ""
+	}
+	nameNuevo := ""
+	if openModal == "modal-secreto-nuevo" {
+		nameNuevo = r.FormValue("name")
+	}
+	b.WriteString(modalHTML("modal-secreto-nuevo", "Nuevo secreto", openModal == "modal-secreto-nuevo",
+		`<form method="post" action="/secrets">`+csrf+
+			`<label>Nombre de variable</label><input name="name" placeholder="HF_TOKEN" value="`+html.EscapeString(nameNuevo)+`" required>`+
+			`<label>Tipo</label><select name="kind"><option value="temporal"`+kindSel("temporal")+`>Temporal (24 h)</option><option value="permanente"`+kindSel("permanente")+`>Permanente</option></select>`+
+			`<label>Valor</label><input name="value" type="password" autocomplete="off" required>`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">`+iconPlus+`Crear</button></div></form>`))
 	saved := []secretRow{}
 	for _, s := range secrets {
 		if s.Status == "guardado" {
@@ -436,6 +460,8 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 				`<button class="btn danger" type="submit" title="Eliminar">` + iconTrash + `</button></form></td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
+	} else if pending == 0 {
+		b.WriteString(`<div class="card muted">Sin secretos todavia.</div>`)
 	}
 	b.WriteString(`</main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))
@@ -446,19 +472,19 @@ func (a *app) saveSecretHandler(w http.ResponseWriter, r *http.Request) {
 	err := a.saveSecret(id, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"),
 		r.FormValue("description"), r.FormValue("value"))
 	if err != nil {
-		a.renderSecrets(w, r, err.Error(), "")
+		a.renderSecrets(w, r, err.Error(), "", "modal-secreto-"+strconv.FormatInt(id, 10))
 		return
 	}
-	a.renderSecrets(w, r, "", "Secreto guardado.")
+	a.renderSecrets(w, r, "", "Secreto guardado.", "")
 }
 
 func (a *app) createSecretHandler(w http.ResponseWriter, r *http.Request) {
 	err := a.saveSecret(0, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"), "", r.FormValue("value"))
 	if err != nil {
-		a.renderSecrets(w, r, err.Error(), "")
+		a.renderSecrets(w, r, err.Error(), "", "modal-secreto-nuevo")
 		return
 	}
-	a.renderSecrets(w, r, "", "Secreto guardado.")
+	a.renderSecrets(w, r, "", "Secreto guardado.", "")
 }
 
 func (a *app) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {

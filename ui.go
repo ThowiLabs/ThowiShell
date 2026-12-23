@@ -90,6 +90,16 @@ tbody tr:hover{background:var(--surface-container)}
 .tk-key.on{background:var(--primary)!important;color:var(--on-primary)!important}
 .login{max-width:440px;margin:8vh auto;padding:0 18px;width:100%}
 .login .brand{padding:0 0 20px}
+.page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.page-head h1{margin:0}
+.btn.text{background:transparent;color:var(--primary);box-shadow:none}
+.backdrop{position:fixed;inset:0;background:#17131f80;z-index:50;display:none;place-items:center;padding:18px}
+.backdrop.open{display:grid}
+.dialog{width:min(1004px,100%);max-height:calc(100vh - 36px);overflow:auto;background:var(--surface-container);border-radius:28px;padding:25px;box-shadow:0 20px 60px #0003;animation:pop .18s ease-out}
+.dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.dialog h3{margin:0;font-size:21px;letter-spacing:-.3px}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
 @media(max-width:760px){:root{--side:270px}.sidebar{transform:translateX(-102%);box-shadow:var(--shadow)}body.sidebar-open .sidebar{transform:translateX(0)}body.sidebar-hidden .sidebar{transform:translateX(-102%)}.main,body.sidebar-hidden .main{margin-left:0}.topbar{height:64px}main{padding-top:24px}.sidebar-scrim.show{display:block;position:fixed;inset:0;background:#17131f66;backdrop-filter:blur(2px);z-index:19}table{display:block;overflow-x:auto}}
 @media(prefers-reduced-motion:reduce){*{transition-duration:.12s!important}}
 `
@@ -104,6 +114,7 @@ const (
 	iconMoon   = `<svg viewBox="0 0 24 24"><path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5 8.5 8.5 0 1 0 20.5 15.5Z"/></svg>`
 	iconSun    = `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>`
 	iconTrash  = `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/></svg>`
+	iconX      = `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>`
 )
 
 // themeInit corre antes de pintar: preferencia guardada o del sistema.
@@ -120,6 +131,35 @@ if(m)m.addEventListener('click',function(){if(innerWidth<=760){document.body.cla
 if(scrim)scrim.addEventListener('click',function(){document.body.classList.remove('sidebar-open');scrim.classList.remove('show');});
 window.__thowiPaintTheme();
 })();</script>`
+
+// modalJS: los formularios de crear viven en modal, no en la pagina.
+// Boton con data-open-modal abre, X/clic fuera/Escape cierra, foco al
+// primer campo. data-modal-open reabre tras un error de validacion.
+const modalJS = `<script>(function(){
+function openModal(id){var m=document.getElementById(id);if(!m)return;m.classList.add('open');var f=m.querySelector('input:not([type=hidden]),select,textarea');if(f)f.focus();}
+function closeModal(m){if(m)m.classList.remove('open');}
+document.addEventListener('click',function(e){
+var o=e.target.closest?e.target.closest('[data-open-modal]'):null;
+if(o){openModal(o.getAttribute('data-open-modal'));return;}
+var c=e.target.closest?e.target.closest('[data-close-modal]'):null;
+if(c){closeModal(c.closest('.backdrop'));return;}
+if(e.target.classList&&e.target.classList.contains('backdrop'))closeModal(e.target);});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')document.querySelectorAll('.backdrop.open').forEach(closeModal);});
+document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('[data-modal-open]').forEach(function(m){openModal(m.id);});});
+})();</script>`
+
+// modalHTML envuelve un formulario en el dialogo del kit, a todo el
+// ancho de contenido. open=true lo muestra al cargar (error al enviar).
+func modalHTML(id, title string, open bool, body string) string {
+	openAttr := ""
+	if open {
+		openAttr = ` data-modal-open`
+	}
+	return `<div class="backdrop" id="` + id + `"` + openAttr + ` role="dialog" aria-modal="true" aria-label="` + html.EscapeString(title) + `"><div class="dialog">` +
+		`<div class="dialog-head"><h3>` + html.EscapeString(title) + `</h3>` +
+		`<button class="icon-btn" type="button" data-close-modal aria-label="Cerrar">` + iconX + `</button></div>` +
+		body + `</div></div>`
+}
 
 func pageHead(title string) string {
 	return `<!doctype html><html lang="es"><head><meta charset="utf-8">` +
@@ -163,7 +203,7 @@ func (a *app) nav(r *http.Request) string {
 		`<button class="icon-btn" id="menuToggle" type="button" aria-label="Menu">` + iconMenu + `</button>` +
 		`<div><div class="eyebrow">ThowiShell</div><div class="top-title">` + title + `</div></div></div>` +
 		`<div class="top-actions"><button class="icon-btn" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button></div></header>` +
-		themeJS
+		themeJS + modalJS
 }
 
 // publicHead: marca + toggle de tema para paginas sin sesion.
@@ -207,14 +247,18 @@ func (a *app) renderTokens(w http.ResponseWriter, r *http.Request, fresh string)
 	tokens, _ := a.store.listMCPTokens()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Tokens MCP") + a.nav(r) + `<main><h1>Tokens MCP</h1>`)
+	b.WriteString(pageHead("Tokens MCP") + a.nav(r) + `<main>` +
+		`<div class="page-head"><h1>Tokens MCP</h1>` +
+		`<button class="btn" type="button" data-open-modal="modal-token">` + iconPlus + `Crear token</button></div>`)
 	if fresh != "" {
 		b.WriteString(`<div class="ok">Token nuevo, copialo ahora: <code>` + html.EscapeString(fresh) + `</code></div>`)
 	}
-	b.WriteString(`<div class="card"><form method="post" action="/tokens">` +
-		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
-		`<label>Nombre</label><input name="name" placeholder="claude, codex, muse..." required>` +
-		`<button class="btn" type="submit">` + iconPlus + `Crear token</button></form></div>`)
+	b.WriteString(modalHTML("modal-token", "Crear token", false,
+		`<form method="post" action="/tokens">`+
+			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
+			`<label>Nombre</label><input name="name" placeholder="claude, codex, muse..." required>`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">`+iconPlus+`Crear token</button></div></form>`))
 	if len(tokens) > 0 {
 		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Creado</th><th>Ultimo uso</th><th></th></tr>`)
 		for _, t := range tokens {
@@ -229,6 +273,8 @@ func (a *app) renderTokens(w http.ResponseWriter, r *http.Request, fresh string)
 				`<button class="btn danger" type="submit" title="Revocar">` + iconTrash + `</button></form></td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
+	} else {
+		b.WriteString(`<div class="card muted">Sin tokens todavia.</div>`)
 	}
 	b.WriteString(`</main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))

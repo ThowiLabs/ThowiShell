@@ -606,13 +606,15 @@ func (a *app) downloadServe(w http.ResponseWriter, r *http.Request) {
 // --- panel Descargas ---
 
 func (a *app) downloadsPage(w http.ResponseWriter, r *http.Request) {
-	a.renderDownloads(w, r, "", "")
+	a.renderDownloads(w, r, "", "", false)
 }
 
-func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, okMsg string) {
+func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, okMsg string, openCreate bool) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
-	b.WriteString(pageHead("Descargas") + a.nav(r) + `<main><h1>Descargas</h1>`)
+	b.WriteString(pageHead("Descargas") + a.nav(r) + `<main>` +
+		`<div class="page-head"><h1>Descargas</h1>` +
+		`<button class="btn" type="button" data-open-modal="modal-descarga">` + iconPlus + `Crear enlace</button></div>`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
@@ -620,11 +622,16 @@ func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, ok
 		b.WriteString(`<div class="ok">` + okMsg + `</div>`)
 	}
 	csrf := `<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">`
-	b.WriteString(`<div class="card"><h2>` + iconDownload + ` Nuevo enlace</h2>` +
-		`<form method="post" action="/downloads">` + csrf +
-		`<label>Ruta del archivo (max 2 GiB)</label><input name="path" placeholder="/workdir/archivo.zip" required>` +
-		`<label>Horas de validez (1-24)</label><input name="ttl_hours" type="number" min="1" max="24" value="24">` +
-		`<button class="btn" type="submit">` + iconPlus + `Crear enlace</button></form></div>`)
+	ttlVal := r.FormValue("ttl_hours")
+	if ttlVal == "" {
+		ttlVal = "24"
+	}
+	b.WriteString(modalHTML("modal-descarga", "Crear enlace", openCreate,
+		`<form method="post" action="/downloads">`+csrf+
+			`<label>Ruta del archivo (max 2 GiB)</label><input name="path" placeholder="/workdir/archivo.zip" value="`+html.EscapeString(r.FormValue("path"))+`" required>`+
+			`<label>Horas de validez (1-24)</label><input name="ttl_hours" type="number" min="1" max="24" value="`+html.EscapeString(ttlVal)+`">`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">`+iconPlus+`Crear enlace</button></div></form>`))
 	rows := a.listDownloads()
 	if len(rows) > 0 {
 		b.WriteString(`<div class="card"><table><tr><th>Archivo</th><th>Tamano</th><th>Expira</th><th>Descargas</th><th>Estado</th><th></th></tr>`)
@@ -645,6 +652,8 @@ func (a *app) renderDownloads(w http.ResponseWriter, r *http.Request, errMsg, ok
 				`<button class="btn danger" type="submit" title="Revocar">` + iconTrash + `</button></form></td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
+	} else {
+		b.WriteString(`<div class="card muted">Sin enlaces todavia.</div>`)
 	}
 	b.WriteString(`</main></body></html>`)
 	_, _ = w.Write([]byte(b.String()))
@@ -654,10 +663,10 @@ func (a *app) createDownloadHandler(w http.ResponseWriter, r *http.Request) {
 	ttl, _ := strconv.Atoi(r.FormValue("ttl_hours"))
 	_, url, err := a.createDownload(strings.TrimSpace(r.FormValue("path")), ttl)
 	if err != nil {
-		a.renderDownloads(w, r, err.Error(), "")
+		a.renderDownloads(w, r, err.Error(), "", true)
 		return
 	}
-	a.renderDownloads(w, r, "", `Enlace creado: <code>`+html.EscapeString(url)+`</code>`)
+	a.renderDownloads(w, r, "", `Enlace creado: <code>`+html.EscapeString(url)+`</code>`, false)
 }
 
 func (a *app) revokeDownloadHandler(w http.ResponseWriter, r *http.Request) {

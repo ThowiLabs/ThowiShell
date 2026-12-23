@@ -351,6 +351,7 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /secrets", a.requireAuth(a.createSecretHandler))
 	mux.HandleFunc("POST /secrets/save/{id}", a.requireAuth(a.saveSecretHandler))
 	mux.HandleFunc("POST /secrets/delete/{id}", a.requireAuth(a.deleteSecretHandler))
+	mux.HandleFunc("POST /secrets/note/{id}", a.requireAuth(a.noteSecretHandler))
 	mux.HandleFunc("GET /upload/{token}", a.uploadPage)
 	mux.HandleFunc("POST /upload/{token}", a.uploadSubmit)
 	mux.HandleFunc("GET /question/{token}", a.questionPage)

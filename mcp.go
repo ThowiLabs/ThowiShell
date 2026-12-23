@@ -161,10 +161,12 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "tunnel_stop", "description": "Detiene un tunel Gradio por id. La fila se conserva y puede reactivarse desde el panel.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
-		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: devuelve una URL de llenado con token temporal de un solo uso (30 min, sin login; con APP_URL usa esa base y si no crea un tunel Gradio temporal que se detiene al guardar o expirar). Dale esa URL al usuario: ahi pega el valor y puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado con la clave del servidor y usable tras reiniciar sin iniciar sesion (los viejos de contrasena migran en el proximo login). Despues usa el secreto con shell y env_secrets, nunca lo imprimas.",
-			"inputSchema": obj(map[string]any{"name": str, "description": str, "kind": str, "ttl_hours": num}, "name")},
-		{"name": "secret_list", "description": "Lista secretos y solicitudes pendientes: solo metadatos (nombre, tipo, estado, expiracion), nunca valores.",
+		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: devuelve una URL de llenado con token temporal de un solo uso (30 min, sin login; con APP_URL usa esa base y si no crea un tunel Gradio temporal que se detiene al guardar o expirar). Dale esa URL al usuario: ahi pega el valor y puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado con la clave del servidor y usable tras reiniciar sin iniciar sesion (los viejos de contrasena migran en el proximo login). note guarda una nota visible en secret_list y el panel (para que es el secreto). Si ya habia una solicitud pendiente para la misma variable, la anterior se descarta y su enlace deja de valer; sin llenar, la solicitud se descarta sola al expirar el enlace (30 min). Despues usa el secreto con shell y env_secrets, nunca lo imprimas.",
+			"inputSchema": obj(map[string]any{"name": str, "description": str, "kind": str, "ttl_hours": num, "note": str}, "name")},
+		{"name": "secret_list", "description": "Lista secretos y solicitudes pendientes: solo metadatos (nombre, tipo, estado, expiracion, nota), nunca valores. Las solicitudes vencidas sin llenar ya no aparecen: se descartan solas.",
 			"inputSchema": obj(map[string]any{})},
+		{"name": "secret_note", "description": "Edita la nota de un secreto o solicitud pendiente por nombre (note vacio la borra). La nota se ve en secret_list y en el panel; sirve para recordar para que es cada secreto. Nunca pongas el valor en la nota.",
+			"inputSchema": obj(map[string]any{"name": str, "note": str}, "name", "note")},
 		{"name": "secret_delete", "description": "Elimina un secreto o solicitud por nombre.",
 			"inputSchema": obj(map[string]any{"name": str}, "name")},
 		{"name": "download_create", "description": "Crea un enlace publico de descarga para un archivo de hasta 2 GiB: expira en ttl_hours (defecto y maximo 24), descargas ilimitadas hasta expirar (no muere al descargar), con Range para reanudar. Devuelve la URL completa (APP_URL o tunel). Administrable en el panel Descargas.",
@@ -315,6 +317,8 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		return text(a.toolSecretRequest(raw))
 	case "secret_list":
 		return text(a.toolSecretList())
+	case "secret_note":
+		return text(a.toolSecretNote(raw))
 	case "secret_delete":
 		return text(a.toolSecretDelete(raw))
 	case "download_create":

@@ -351,6 +351,16 @@ sin esperar login.
   contraseña tras actualizar; hasta migrar, solo esos piden iniciar
   sesión una vez y no bloquean a los nuevos.
 
+Una solicitud sin llenar se descarta sola al expirar su enlace
+(30 minutos): desaparece del panel y de `secret_list` (limpieza al
+listar, al arrancar y cada minuto, con su túnel propio). Si se pide
+otra vez la misma variable, la solicitud pendiente anterior se
+descarta y su enlace deja de valer. Cada secreto y solicitud puede
+llevar una **nota** (para qué es, de dónde salió): el agente la pone
+con `note` en `secret_request` o la edita con `secret_note`, tú la
+editas en el panel con botón + modal, y se ve en `secret_list`, en
+el panel y en la página de llenado. Nunca pongas el valor en la nota.
+
 El agente usa un secreto con `shell` y `env_secrets: ["HF_TOKEN"]`:
 se inyecta como variable de entorno del comando, sin pasar por el
 comando ni por la respuesta. `secret_list` solo devuelve metadatos.

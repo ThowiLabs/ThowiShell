@@ -45,6 +45,7 @@ type secretRow struct {
 	Name        string `json:"name"`
 	Kind        string `json:"kind"`
 	Description string `json:"description,omitempty"`
+	Note        string `json:"note,omitempty"`
 	Status      string `json:"status"`
 	Expires     int64  `json:"expires"`
 	Created     int64  `json:"created"`
@@ -305,9 +306,27 @@ func clampTTL(hours int) int {
 	return hours
 }
 
-// createSecretRequest crea (o actualiza) una solicitud pendiente.
-func (a *app) createSecretRequest(name, description, kind string, ttlHours int) (secretRow, error) {
+const maxSecretNote = 500
+
+func cleanSecretNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if len([]rune(note)) > maxSecretNote {
+		return "", fmt.Errorf("la nota supera %d caracteres", maxSecretNote)
+	}
+	return note, nil
+}
+
+// createSecretRequest crea una solicitud pendiente. Si ya habia una
+// pendiente para la misma variable, la anterior se descarta
+// (huerfana: su enlace y su tunel dejan de valer) y nace una nueva;
+// la nota anterior se conserva si la nueva viene vacia.
+func (a *app) createSecretRequest(name, description, kind string, ttlHours int, note string) (secretRow, error) {
+	a.discardExpiredSecretRequests()
 	a.purgeExpiredSecrets()
+	note, err := cleanSecretNote(note)
+	if err != nil {
+		return secretRow{}, err
+	}
 	if !validSecretName(name) {
 		return secretRow{}, fmt.Errorf("nombre invalido: usa letras, numeros y _ sin empezar por numero")
 	}
@@ -319,36 +338,48 @@ func (a *app) createSecretRequest(name, description, kind string, ttlHours int) 
 		expires = time.Now().Add(time.Duration(clampTTL(ttlHours)) * time.Hour).Unix()
 	}
 	var existing secretRow
-	err := a.store.db.QueryRow(`SELECT id,status FROM secrets WHERE name=?`, name).Scan(&existing.ID, &existing.Status)
+	var fillTunnel int64
+	err = a.store.db.QueryRow(`SELECT id,status,note,fill_tunnel_id FROM secrets WHERE name=?`, name).
+		Scan(&existing.ID, &existing.Status, &existing.Note, &fillTunnel)
 	if err == nil {
 		if existing.Status == "guardado" {
 			return secretRow{}, fmt.Errorf("ya existe un secreto guardado llamado %s", name)
 		}
-		_, err = a.store.db.Exec(`UPDATE secrets SET kind=?,description=?,expires=? WHERE id=?`,
-			kind, description, expires, existing.ID)
-		if err != nil {
+		// Huerfana: fuera fila, enlace y tunel propios.
+		if _, err := a.store.db.Exec(`DELETE FROM secrets WHERE id=?`, existing.ID); err != nil {
 			return secretRow{}, err
 		}
-		return secretRow{ID: existing.ID, Name: name, Kind: kind, Description: description, Status: "pendiente", Expires: expires}, nil
+		a.scheduleTunnelRemove(fillTunnel)
+		if note == "" {
+			note = existing.Note
+		}
 	}
-	res, err := a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created)
-		VALUES(?,?,?,'','','pendiente',?,?)`, name, kind, description, expires, time.Now().Unix())
+	created := time.Now().Unix()
+	res, err := a.store.db.Exec(`INSERT INTO secrets(name,kind,description,note,ciphertext,nonce,status,expires,created)
+		VALUES(?,?,?,?,'','','pendiente',?,?)`, name, kind, description, note, expires, created)
 	if err != nil {
 		return secretRow{}, err
 	}
 	id, _ := res.LastInsertId()
-	return secretRow{ID: id, Name: name, Kind: kind, Description: description, Status: "pendiente", Expires: expires}, nil
+	return secretRow{ID: id, Name: name, Kind: kind, Description: description, Note: note,
+		Status: "pendiente", Expires: expires, Created: created}, nil
 }
 
 // saveSecret cifra y guarda el valor. Con id>0 completa una solicitud
 // pendiente (el nombre puede venir editado); con id=0 crea directo.
 func (a *app) saveSecret(id int64, name, kind, description, value string) error {
-	return a.saveSecretMode(id, name, kind, description, value, false)
+	return a.saveSecretMode(id, name, kind, description, value, nil, false)
+}
+
+// saveSecretNote igual que saveSecret pero fijando la nota (puede
+// venir vacia para borrarla).
+func (a *app) saveSecretNote(id int64, name, kind, description, value, note string) error {
+	return a.saveSecretMode(id, name, kind, description, value, &note, false)
 }
 
 // allowWrap queda por compatibilidad: ya no hace falta envolver, el
 // permanente nace con la clave del servidor y usable sin login.
-func (a *app) saveSecretMode(id int64, name, kind, description, value string, allowWrap bool) error {
+func (a *app) saveSecretMode(id int64, name, kind, description, value string, note *string, allowWrap bool) error {
 	a.purgeExpiredSecrets()
 	if !validSecretName(name) {
 		return fmt.Errorf("nombre invalido: usa letras, numeros y _ sin empezar por numero")
@@ -358,6 +389,18 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, al
 	}
 	if value == "" {
 		return fmt.Errorf("el valor es obligatorio")
+	}
+	finalNote := ""
+	if note != nil {
+		clean, err := cleanSecretNote(*note)
+		if err != nil {
+			return err
+		}
+		finalNote = clean
+	} else if id > 0 {
+		_ = a.store.db.QueryRow(`SELECT note FROM secrets WHERE id=?`, id).Scan(&finalNote)
+	} else {
+		_ = a.store.db.QueryRow(`SELECT note FROM secrets WHERE name=?`, name).Scan(&finalNote)
 	}
 	_ = allowWrap
 	wrapped := 0
@@ -386,8 +429,8 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, al
 	if id > 0 {
 		var fillTunnel int64
 		_ = a.store.db.QueryRow(`SELECT fill_tunnel_id FROM secrets WHERE id=?`, id).Scan(&fillTunnel)
-		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,ciphertext=?,nonce=?,status='guardado',expires=?,wrapped=?,key_version=?,fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`,
-			name, kind, description, ct, nonce, expires, wrapped, keyVersion, id)
+		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,note=?,ciphertext=?,nonce=?,status='guardado',expires=?,wrapped=?,key_version=?,fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`,
+			name, kind, description, finalNote, ct, nonce, expires, wrapped, keyVersion, id)
 		if err != nil {
 			return fmt.Errorf("no se pudo guardar (nombre en uso?)")
 		}
@@ -397,19 +440,19 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, al
 		a.scheduleTunnelRemove(fillTunnel) // el tunel propio ya cumplio
 		return nil
 	}
-	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created,wrapped,key_version)
-		VALUES(?,?,?,?,?,'guardado',?,?,?,?)
-		ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,description=excluded.description,
+	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,note,ciphertext,nonce,status,expires,created,wrapped,key_version)
+		VALUES(?,?,?,?,?,?,'guardado',?,?,?,?)
+		ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,description=excluded.description,note=excluded.note,
 		ciphertext=excluded.ciphertext,nonce=excluded.nonce,status='guardado',expires=excluded.expires,wrapped=excluded.wrapped,key_version=excluded.key_version`,
-		name, kind, description, ct, nonce, expires, time.Now().Unix(), wrapped, keyVersion)
+		name, kind, description, finalNote, ct, nonce, expires, time.Now().Unix(), wrapped, keyVersion)
 	return err
 }
 
 func (a *app) listSecrets() []secretRow {
 	a.migrateWrappedPermanentes()
-	a.cleanupExpiredFill()
+	a.discardExpiredSecretRequests()
 	a.purgeExpiredSecrets()
-	rows, err := a.store.db.Query(`SELECT id,name,kind,description,status,expires,created,key_version FROM secrets ORDER BY status DESC, id`)
+	rows, err := a.store.db.Query(`SELECT id,name,kind,description,note,status,expires,created,key_version FROM secrets ORDER BY status DESC, id`)
 	if err != nil {
 		return nil
 	}
@@ -417,7 +460,7 @@ func (a *app) listSecrets() []secretRow {
 	out := []secretRow{}
 	for rows.Next() {
 		var s secretRow
-		if err := rows.Scan(&s.ID, &s.Name, &s.Kind, &s.Description, &s.Status, &s.Expires, &s.Created, &s.KeyVersion); err == nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.Kind, &s.Description, &s.Note, &s.Status, &s.Expires, &s.Created, &s.KeyVersion); err == nil {
 			out = append(out, s)
 		}
 	}
@@ -436,6 +479,44 @@ func (a *app) deleteSecret(name string) bool {
 		a.scheduleTunnelRemove(fillTunnel)
 	}
 	return n > 0
+}
+
+// setSecretNote edita la nota de un secreto o solicitud (vacia la
+// borra). La nota es metadato visible en secret_list y el panel;
+// nunca contiene el valor.
+func (a *app) setSecretNote(name, note string) (secretRow, error) {
+	note, err := cleanSecretNote(note)
+	if err != nil {
+		return secretRow{}, err
+	}
+	res, err := a.store.db.Exec(`UPDATE secrets SET note=? WHERE name=?`, note, name)
+	if err != nil {
+		return secretRow{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return secretRow{}, fmt.Errorf("secreto no existe: %s", name)
+	}
+	for _, s := range a.listSecrets() {
+		if s.Name == name {
+			return s, nil
+		}
+	}
+	return secretRow{}, fmt.Errorf("secreto no existe: %s", name)
+}
+
+func (a *app) setSecretNoteByID(id int64, note string) error {
+	note, err := cleanSecretNote(note)
+	if err != nil {
+		return err
+	}
+	res, err := a.store.db.Exec(`UPDATE secrets SET note=? WHERE id=?`, note, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("el secreto ya no existe")
+	}
+	return nil
 }
 
 // secretValue descifra para inyectar en shell. Nunca se devuelve al agente.
@@ -487,6 +568,23 @@ func (a *app) secretsPage(w http.ResponseWriter, r *http.Request) {
 	a.renderSecrets(w, r, "", "", "")
 }
 
+// noteModalHTML: editar la nota con boton + modal (pendientes y
+// guardados). La nota se ve en la tarjeta/tabla y en secret_list.
+func noteModalHTML(csrf string, s secretRow, open bool, value string) string {
+	id := "modal-nota-" + strconv.FormatInt(s.ID, 10)
+	return modalHTML(id, "Nota de "+s.Name, open,
+		`<form method="post" action="/secrets/note/`+strconv.FormatInt(s.ID, 10)+`">`+csrf+
+			`<label>Nota</label><input name="note" value="`+html.EscapeString(value)+`" maxlength="500" placeholder="Para que es, de donde salio...">`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">`+iconCheck+`Guardar nota</button></div></form>`)
+}
+
+func noteButton(s secretRow) string {
+	return `<button class="btn ghost" type="button" title="Editar nota" aria-label="Editar nota de ` +
+		html.EscapeString(s.Name) + `" data-open-modal="modal-nota-` +
+		strconv.FormatInt(s.ID, 10) + `">` + iconPencil + `</button>`
+}
+
 // openModal: id del modal a reabrir tras un error al enviar, o "".
 func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMsg, openModal string) {
 	secrets := a.listSecrets()
@@ -520,17 +618,31 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 		if openModal == modalID && r.FormValue("name") != "" {
 			nameVal = r.FormValue("name")
 		}
-		b.WriteString(`<div class="card"><h2>` + iconLock + ` Solicitud pendiente</h2>`)
+		b.WriteString(`<div class="card"><h2>` + iconLock + ` Solicitud pendiente: <code>` +
+			html.EscapeString(s.Name) + `</code></h2>`)
 		if s.Description != "" {
 			b.WriteString(`<p class="muted">` + html.EscapeString(s.Description) + `</p>`)
 		}
+		if s.Note != "" {
+			b.WriteString(`<p class="muted">Nota: ` + html.EscapeString(s.Note) + `</p>`)
+		}
 		b.WriteString(`<p class="muted">Tipo: ` + html.EscapeString(s.Kind) + exp + `</p>` +
-			`<button class="btn" type="button" data-open-modal="` + modalID + `">` + iconKey + `Completar</button></div>`)
+			`<button class="btn" type="button" data-open-modal="` + modalID + `">` + iconKey + `Completar</button> ` +
+			noteButton(s) + ` ` +
+			confirmButton("/secrets/delete/"+strconv.FormatInt(s.ID, 10),
+				"Descartar solicitud", "Se descartara la solicitud pendiente \u00ab"+s.Name+"\u00bb y su enlace dejara de valer.",
+				"Descartar", iconTrash, "danger") + `</div>`)
+		noteVal := s.Note
+		if openModal == "modal-nota-"+strconv.FormatInt(s.ID, 10) {
+			noteVal = r.FormValue("note")
+		}
+		b.WriteString(noteModalHTML(csrf, s, openModal == "modal-nota-"+strconv.FormatInt(s.ID, 10), noteVal))
 		b.WriteString(modalHTML(modalID, "Solicitud pendiente", openModal == modalID,
 			`<form method="post" action="/secrets/save/`+strconv.FormatInt(s.ID, 10)+`">`+csrf+
 				`<input type="hidden" name="kind" value="`+html.EscapeString(s.Kind)+`">`+
 				`<input type="hidden" name="description" value="`+html.EscapeString(s.Description)+`">`+
 				`<label>Nombre de variable</label><input name="name" value="`+html.EscapeString(nameVal)+`" required>`+
+				`<label>Nota</label><input name="note" value="`+html.EscapeString(s.Note)+`" maxlength="500">`+
 				`<label>Valor</label><input name="value" type="password" autocomplete="off" required>`+
 				`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
 				`<button class="btn" type="submit">`+iconKey+`Guardar</button></div></form>`))
@@ -549,6 +661,7 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 		`<form method="post" action="/secrets">`+csrf+
 			`<label>Nombre de variable</label><input name="name" placeholder="HF_TOKEN" value="`+html.EscapeString(nameNuevo)+`" required>`+
 			`<label>Tipo</label><select name="kind"><option value="temporal"`+kindSel("temporal")+`>Temporal (24 h)</option><option value="permanente"`+kindSel("permanente")+`>Permanente</option></select>`+
+			`<label>Nota</label><input name="note" maxlength="500" placeholder="Para que es, de donde salio...">`+
 			`<label>Valor</label><input name="value" type="password" autocomplete="off" required>`+
 			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
 			`<button class="btn" type="submit">`+iconPlus+`Crear</button></div></form>`))
@@ -559,7 +672,7 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 		}
 	}
 	if len(saved) > 0 {
-		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Expira</th><th></th></tr>`)
+		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Tipo</th><th>Estado</th><th>Nota</th><th>Expira</th><th></th></tr>`)
 		for _, s := range saved {
 			exp := "—"
 			if s.Expires > 0 {
@@ -569,13 +682,25 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 			if s.Kind == "permanente" && s.KeyVersion < secretKeyVersionServer {
 				estado = "pendiente de migrar"
 			}
+			nota := s.Note
+			if nota == "" {
+				nota = "—"
+			}
 			b.WriteString(`<tr><td><code>` + html.EscapeString(s.Name) + `</code></td><td>` + html.EscapeString(s.Kind) +
-				`</td><td>` + html.EscapeString(estado) + `</td><td>` + exp + `</td>` +
-				`<td style="text-align:right">` + confirmButton("/secrets/delete/"+strconv.FormatInt(s.ID, 10),
+				`</td><td>` + html.EscapeString(estado) + `</td><td>` + html.EscapeString(nota) +
+				`</td><td>` + exp + `</td>` +
+				`<td style="text-align:right;white-space:nowrap">` + noteButton(s) + ` ` + confirmButton("/secrets/delete/"+strconv.FormatInt(s.ID, 10),
 				"Eliminar secreto", "Se eliminara el secreto \u00ab"+s.Name+"\u00bb. No se puede recuperar.",
 				"Eliminar", iconTrash, "danger") + `</td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
+		for _, s := range saved {
+			noteVal := s.Note
+			if openModal == "modal-nota-"+strconv.FormatInt(s.ID, 10) {
+				noteVal = r.FormValue("note")
+			}
+			b.WriteString(noteModalHTML(csrf, s, openModal == "modal-nota-"+strconv.FormatInt(s.ID, 10), noteVal))
+		}
 	} else if pending == 0 {
 		b.WriteString(`<div class="card muted">Sin secretos todavia.</div>`)
 	}
@@ -585,8 +710,8 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 
 func (a *app) saveSecretHandler(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	err := a.saveSecret(id, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"),
-		r.FormValue("description"), r.FormValue("value"))
+	err := a.saveSecretNote(id, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"),
+		r.FormValue("description"), r.FormValue("value"), r.FormValue("note"))
 	if err != nil {
 		a.renderSecrets(w, r, err.Error(), "", "modal-secreto-"+strconv.FormatInt(id, 10))
 		return
@@ -595,12 +720,21 @@ func (a *app) saveSecretHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) createSecretHandler(w http.ResponseWriter, r *http.Request) {
-	err := a.saveSecret(0, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"), "", r.FormValue("value"))
+	err := a.saveSecretNote(0, strings.TrimSpace(r.FormValue("name")), r.FormValue("kind"), "", r.FormValue("value"), r.FormValue("note"))
 	if err != nil {
 		a.renderSecrets(w, r, err.Error(), "", "modal-secreto-nuevo")
 		return
 	}
 	a.renderSecrets(w, r, "", "Secreto guardado.", "")
+}
+
+func (a *app) noteSecretHandler(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err := a.setSecretNoteByID(id, r.FormValue("note")); err != nil {
+		a.renderSecrets(w, r, err.Error(), "", "modal-nota-"+strconv.FormatInt(id, 10))
+		return
+	}
+	a.renderSecrets(w, r, "", "Nota guardada.", "")
 }
 
 func (a *app) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {
@@ -651,11 +785,24 @@ func (a *app) tunnelRemoving(id int64) bool {
 	return a.removing[id]
 }
 
-// cleanupExpiredFill invalida enlaces vencidos y detiene su tunel propio.
-func (a *app) cleanupExpiredFill() {
+// cleanupExpiredFill se conserva como nombre historico: ahora
+// descarta la solicitud entera, no solo su enlace.
+func (a *app) cleanupExpiredFill() { a.discardExpiredSecretRequests() }
+
+// discardExpiredSecretRequests borra las solicitudes pendientes sin
+// llenar ya vencidas: enlace de llenado expirado (30 min), temporal
+// expirado, o pendiente vieja sin enlace (limpiezas antiguas que
+// solo invalidaban el token y dejaban la fila huerfana en el panel).
+// Se llama al listar, al arrancar y cada minuto; detiene el tunel
+// propio de cada solicitud descartada.
+func (a *app) discardExpiredSecretRequests() {
+	now := time.Now().Unix()
 	rows, err := a.store.db.Query(`SELECT id,fill_tunnel_id FROM secrets
-		WHERE status='pendiente' AND fill_token_hash<>'' AND fill_expires>0 AND fill_expires<=?`,
-		time.Now().Unix())
+		WHERE status='pendiente' AND (
+			(fill_expires>0 AND fill_expires<=?)
+			OR (fill_token_hash='' AND created<=?)
+			OR (kind='temporal' AND expires>0 AND expires<=?))`,
+		now, now-int64(fillTokenTTL.Seconds()), now)
 	if err != nil {
 		return
 	}
@@ -669,7 +816,7 @@ func (a *app) cleanupExpiredFill() {
 	}
 	rows.Close()
 	for _, it := range items {
-		_, _ = a.store.db.Exec(`UPDATE secrets SET fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`, it.id)
+		_, _ = a.store.db.Exec(`DELETE FROM secrets WHERE id=? AND status='pendiente'`, it.id)
 		a.scheduleTunnelRemove(it.tunnel)
 	}
 }
@@ -681,9 +828,9 @@ func (a *app) secretByFillToken(token string) (secretRow, int64, bool) {
 	}
 	var row secretRow
 	var fillExpires int64
-	err := a.store.db.QueryRow(`SELECT id,name,kind,description,status,expires,created,fill_expires
+	err := a.store.db.QueryRow(`SELECT id,name,kind,description,note,status,expires,created,fill_expires
 		FROM secrets WHERE fill_token_hash=?`, hashToken(token)).
-		Scan(&row.ID, &row.Name, &row.Kind, &row.Description, &row.Status, &row.Expires, &row.Created, &fillExpires)
+		Scan(&row.ID, &row.Name, &row.Kind, &row.Description, &row.Note, &row.Status, &row.Expires, &row.Created, &fillExpires)
 	if err != nil || row.Status != "pendiente" || fillExpires <= time.Now().Unix() {
 		a.cleanupExpiredFill()
 		return secretRow{}, 0, false
@@ -698,7 +845,7 @@ func (a *app) fillSecret(token, name, value string) (secretRow, error) {
 	if !ok {
 		return secretRow{}, fmt.Errorf("enlace no valido o expirado")
 	}
-	if err := a.saveSecretMode(row.ID, name, row.Kind, row.Description, value, true); err != nil {
+	if err := a.saveSecretMode(row.ID, name, row.Kind, row.Description, value, nil, true); err != nil {
 		return secretRow{}, err
 	}
 	row.Name = name
@@ -747,6 +894,9 @@ func (a *app) renderFill(w http.ResponseWriter, r *http.Request, errMsg string) 
 	if row.Description != "" {
 		b.WriteString(`<p class="muted">` + html.EscapeString(row.Description) + `</p>`)
 	}
+	if row.Note != "" {
+		b.WriteString(`<p class="muted">Nota: ` + html.EscapeString(row.Note) + `</p>`)
+	}
 	exp := "sin expiracion"
 	if row.Expires > 0 {
 		exp = "expira " + time.Unix(row.Expires, 0).Format("2006-01-02 15:04")
@@ -779,6 +929,8 @@ func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 		Description string `json:"description"`
 		Kind        string `json:"kind"`
 		TTLHours    int    `json:"ttl_hours"`
+		Note        string `json:"note"`
+		Nota        string `json:"nota"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || args.Name == "" {
 		return "name es obligatorio", true
@@ -786,7 +938,10 @@ func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 	if args.Kind == "" {
 		args.Kind = "temporal"
 	}
-	row, err := a.createSecretRequest(args.Name, args.Description, args.Kind, args.TTLHours)
+	if args.Note == "" {
+		args.Note = args.Nota
+	}
+	row, err := a.createSecretRequest(args.Name, args.Description, args.Kind, args.TTLHours, args.Note)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -800,7 +955,7 @@ func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 	}
 	url := base + "/secrets/fill/" + token
 	out, _ := json.Marshal(map[string]any{
-		"id": row.ID, "name": row.Name, "kind": row.Kind,
+		"id": row.ID, "name": row.Name, "kind": row.Kind, "note": row.Note,
 		"url": url, "estado": "pendiente", "expires": row.Expires,
 		"fill_expires": fillExpires,
 		"mensaje": "Dale esta URL al usuario para que pegue el valor sin iniciar sesion; " +
@@ -812,6 +967,30 @@ func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 
 func (a *app) toolSecretList() (string, bool) {
 	out, _ := json.Marshal(a.listSecrets())
+	return string(out), false
+}
+
+func (a *app) toolSecretNote(raw json.RawMessage) (string, bool) {
+	var args struct {
+		Name string  `json:"name"`
+		Note *string `json:"note"`
+		Nota *string `json:"nota"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || args.Name == "" {
+		return "name es obligatorio", true
+	}
+	note := args.Note
+	if note == nil {
+		note = args.Nota
+	}
+	if note == nil {
+		return "note es obligatorio (vacio para borrar la nota)", true
+	}
+	row, err := a.setSecretNote(args.Name, *note)
+	if err != nil {
+		return err.Error(), true
+	}
+	out, _ := json.Marshal(row)
 	return string(out), false
 }
 

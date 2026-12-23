@@ -25,7 +25,7 @@ func testSecretsApp(t *testing.T) *app {
 
 func TestSecretoTemporal(t *testing.T) {
 	a := testSecretsApp(t)
-	row, err := a.createSecretRequest("HF_TOKEN", "token de HF", "temporal", 48)
+	row, err := a.createSecretRequest("HF_TOKEN", "token de HF", "temporal", 48, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestEditGrepGlob(t *testing.T) {
 
 func TestFillTokenUnSoloUso(t *testing.T) {
 	a := testSecretsApp(t)
-	row, err := a.createSecretRequest("HF_TOKEN", "token de HF", "temporal", 24)
+	row, err := a.createSecretRequest("HF_TOKEN", "token de HF", "temporal", 24, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,29 +217,30 @@ func TestFillTokenUnSoloUso(t *testing.T) {
 
 func TestFillTokenExpirado(t *testing.T) {
 	a := testSecretsApp(t)
-	row, _ := a.createSecretRequest("GH_TOKEN", "", "temporal", 24)
+	row, _ := a.createSecretRequest("GH_TOKEN", "", "temporal", 24, "")
 	token, _, _ := a.issueFillToken(row.ID)
 	_, _ = a.store.db.Exec(`UPDATE secrets SET fill_expires=? WHERE id=?`, time.Now().Add(-time.Minute).Unix(), row.ID)
 	if _, _, ok := a.secretByFillToken(token); ok {
 		t.Fatal("token expirado aceptado")
 	}
 	a.cleanupExpiredFill()
-	var hash string
-	_ = a.store.db.QueryRow(`SELECT fill_token_hash FROM secrets WHERE id=?`, row.ID).Scan(&hash)
-	if hash != "" {
-		t.Fatal("la limpieza debe invalidar el token vencido")
+	// La solicitud vencida sin llenar se descarta entera: no queda
+	// fila huerfana en el panel ni en secret_list.
+	var n int
+	_ = a.store.db.QueryRow(`SELECT COUNT(*) FROM secrets WHERE id=?`, row.ID).Scan(&n)
+	if n != 0 {
+		t.Fatal("la limpieza debe descartar la solicitud vencida")
 	}
-	// La solicitud sigue pendiente en el panel.
 	for _, s := range a.listSecrets() {
-		if s.Name == "GH_TOKEN" && s.Status != "pendiente" {
-			t.Fatal("la solicitud debe seguir pendiente")
+		if s.Name == "GH_TOKEN" {
+			t.Fatal("la solicitud vencida no debe aparecer al listar")
 		}
 	}
 }
 
 func TestPermanentePorURLSinLogin(t *testing.T) {
 	a := testSecretsApp(t)
-	row, _ := a.createSecretRequest("GH_TOKEN", "", "permanente", 0)
+	row, _ := a.createSecretRequest("GH_TOKEN", "", "permanente", 0, "")
 	token, _, _ := a.issueFillToken(row.ID)
 	// Sin login: nace con la clave del servidor, usable ya.
 	if _, err := a.fillSecret(token, "GH_TOKEN", "ghp_secreto"); err != nil {

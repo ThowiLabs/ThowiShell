@@ -399,6 +399,17 @@ claro y oscuro.
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
 
 
+## Secretos
+
+- Solicitud pendiente: tarjeta con nombre, descripción, nota y tipo;
+  botones Completar, editar nota (icono) y descartar (confirmación
+  Material). Sin llenar, al expirar el enlace la tarjeta desaparece
+  sola; una solicitud nueva para la misma variable descarta la
+  anterior.
+- Guardados en tabla con columna Nota; editar nota con botón icono
+  + modal a todo el ancho, igual en pendientes. La nota también va
+  en el modal de crear/completar y se ve en `secret_list`.
+
 ## Guardián
 
 - Aviso solo si hay alerta real (disco/RAM/CPU sostenida sobre su

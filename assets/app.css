@@ -38,7 +38,12 @@ body.sidebar-resizing .sidebar,body.sidebar-resizing .main{transition:none}
 .sidebar .brand strong{font-size:21px;letter-spacing:-.5px}
 .sidebar .brand small{font-size:12px;margin-top:2px}
 .nav-label{padding:14px 12px 7px;color:var(--on-surface-variant);font-size:10px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase}
-.nav{display:grid;gap:4px}
+.sidebar>.nav{display:grid;gap:4px;align-content:start;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:transparent transparent;margin:0 -8px;padding:0 8px}
+.sidebar:hover>.nav,.sidebar:focus-within>.nav{scrollbar-color:var(--outline) transparent}
+.sidebar>.nav::-webkit-scrollbar{width:6px}
+.sidebar>.nav::-webkit-scrollbar-track{background:transparent}
+.sidebar>.nav::-webkit-scrollbar-thumb{background:transparent;border-radius:100px}
+.sidebar:hover .sidebar>.nav::-webkit-scrollbar-thumb,.sidebar:focus-within .sidebar>.nav::-webkit-scrollbar-thumb{background:var(--outline)}
 .nav a,.nav button{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 14px;border-radius:100px;color:var(--on-surface-variant);font-weight:600;background:transparent;border:0;cursor:pointer;width:100%;text-align:left;transition:.18s;white-space:nowrap;font-size:14px}
 .nav a:hover,.nav button:hover{background:var(--surface-container-high)}
 .nav a.active{background:var(--secondary-container);color:var(--on-secondary-container)}

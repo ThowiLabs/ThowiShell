@@ -118,10 +118,45 @@ func firstLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// gpuInfoEntry: una GPU de nvidia-smi con todos sus datos.
+type gpuInfoEntry struct {
+	Indice    int     `json:"indice"`
+	Nombre    string  `json:"nombre"`
+	VRAMTotal string  `json:"vram_total,omitempty"`
+	VRAMUsada string  `json:"vram_usada,omitempty"`
+	UsoPct    float64 `json:"uso_pct"`
+	Driver    string  `json:"driver,omitempty"`
+	Compute   string  `json:"compute_cap,omitempty"`
+}
+
+// parseNvidiaSMIInfo: todas las filas de --query-gpu=
+// index,name,memory.total,memory.used,utilization.gpu,driver_version,compute_cap
+func parseNvidiaSMIInfo(out string) []gpuInfoEntry {
+	var gpus []gpuInfoEntry
+	for _, line := range strings.Split(out, "\n") {
+		parts := strings.Split(line, ",")
+		if len(parts) < 7 {
+			continue
+		}
+		idx, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil {
+			continue
+		}
+		uso, _ := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(parts[4]), "%")), 64)
+		gpus = append(gpus, gpuInfoEntry{
+			Indice: idx, Nombre: strings.TrimSpace(parts[1]),
+			VRAMTotal: strings.TrimSpace(parts[2]), VRAMUsada: strings.TrimSpace(parts[3]),
+			UsoPct: uso, Driver: strings.TrimSpace(parts[5]), Compute: strings.TrimSpace(parts[6]),
+		})
+	}
+	return gpus
+}
+
 func toolGPUInfo() (string, bool) {
 	report := map[string]any{}
 	var pistas []string
 	var modelos []string
+	var gpus []gpuInfoEntry
 	vram := ""
 	driver := ""
 	cudaToolkit := ""
@@ -181,17 +216,15 @@ func toolGPUInfo() (string, bool) {
 	}
 
 	if out, ok := probe("nvidia-smi", 5*time.Second,
-		"--query-gpu=name,memory.total,driver_version,compute_cap", "--format=csv,noheader"); ok && out != "" {
-		for _, line := range strings.Split(out, "\n") {
-			parts := strings.Split(line, ",")
-			if len(parts) >= 1 && strings.TrimSpace(parts[0]) != "" {
-				modelos = append(modelos, strings.TrimSpace(parts[0]))
+		"--query-gpu=index,name,memory.total,memory.used,utilization.gpu,driver_version,compute_cap", "--format=csv,noheader"); ok && out != "" {
+		gpus = parseNvidiaSMIInfo(out)
+		for _, g := range gpus {
+			modelos = append(modelos, g.Nombre)
+			if vram == "" {
+				vram = g.VRAMTotal
 			}
-			if len(parts) >= 2 && vram == "" {
-				vram = strings.TrimSpace(parts[1])
-			}
-			if len(parts) >= 3 && driver == "" {
-				driver = strings.TrimSpace(parts[2])
+			if driver == "" {
+				driver = g.Driver
 			}
 		}
 	} else if _, found := comandos["nvidia-smi"]; found && comandos["nvidia-smi"].Ruta != "" {
@@ -227,6 +260,7 @@ func toolGPUInfo() (string, bool) {
 			if err == nil {
 				for _, line := range strings.Split(out, "\n") {
 					if line = strings.TrimSpace(line); line != "" {
+						gpus = append(gpus, gpuInfoEntry{Indice: len(gpus), Nombre: line})
 						modelos = append(modelos, line)
 					}
 				}
@@ -449,6 +483,21 @@ func toolGPUInfo() (string, bool) {
 	}
 	report["gpu_detectada"] = detectada
 	report["modelos"] = modelos
+	if len(gpus) > 0 {
+		report["gpus"] = gpus
+		report["gpu_total"] = len(gpus)
+		totalMiB := 0
+		for _, g := range gpus {
+			if f := strings.Fields(g.VRAMTotal); len(f) > 0 {
+				if n, err := strconv.Atoi(f[0]); err == nil {
+					totalMiB += n
+				}
+			}
+		}
+		if totalMiB > 0 {
+			report["vram_total_mib"] = totalMiB
+		}
+	}
 	if vram != "" {
 		report["vram"] = vram
 		if n, err := strconv.Atoi(strings.Fields(vram)[0]); err == nil {

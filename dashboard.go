@@ -1,8 +1,9 @@
 package main
 
 // Dashboard (inicio tras login): un muestreador en el servidor toma
-// una muestra cada 2 s (CPU %, RAM, disco, carga, uptime y GPU si
-// nvidia-smi responde) y guarda las ultimas 60 en memoria. La pagina
+// una muestra cada 2 s (CPU % sobre nucleos efectivos cgroup, RAM
+// con limite cgroup si hay, disco, red, carga, uptime y todas las
+// GPU que nvidia-smi liste) y guarda las ultimas 60 en memoria. La pagina
 // pide /dashboard.json por polling ligero, dibuja mini graficas
 // canvas propias y actualiza las tarjetas de totales (tokens,
 // tuneles, procesos y clientes conectados), sin librerias externas.
@@ -25,6 +26,7 @@ const (
 )
 
 type gpuMetric struct {
+	Index     int     `json:"indice"`
 	Name      string  `json:"nombre"`
 	UtilPct   float64 `json:"uso_pct"`
 	MemUsedMB float64 `json:"vram_usada_mb"`
@@ -32,25 +34,34 @@ type gpuMetric struct {
 }
 
 type metricsSample struct {
-	Time      int64      `json:"t"`
-	CPU       float64    `json:"cpu_pct"`
-	MemUsed   uint64     `json:"ram_usada"`
-	MemTotal  uint64     `json:"ram_total"`
-	DiskUsed  uint64     `json:"disco_usado"`
-	DiskTotal uint64     `json:"disco_total"`
-	Load1     float64    `json:"carga1"`
-	UptimeSec int64      `json:"uptime_seg"`
-	GPU       *gpuMetric `json:"gpu,omitempty"`
+	Time       int64       `json:"t"`
+	CPU        float64     `json:"cpu_pct"`
+	Cores      float64     `json:"cpu_nucleos"`
+	MemUsed    uint64      `json:"ram_usada"`
+	MemTotal   uint64      `json:"ram_total"`
+	DiskUsed   uint64      `json:"disco_usado"`
+	DiskTotal  uint64      `json:"disco_total"`
+	Load1      float64     `json:"carga1"`
+	UptimeSec  int64       `json:"uptime_seg"`
+	NetRxBps   float64     `json:"red_bajada_bps"`
+	NetTxBps   float64     `json:"red_subida_bps"`
+	NetRxTotal uint64      `json:"red_bajada_total"`
+	NetTxTotal uint64      `json:"red_subida_total"`
+	GPU        *gpuMetric  `json:"gpu,omitempty"` // primera, compatibilidad
+	GPUs       []gpuMetric `json:"gpus"`
 }
 
 type metricsSampler struct {
 	mu      sync.Mutex
 	history []metricsSample
-	// CPU: tiempos acumulados de la muestra anterior.
-	lastBusy, lastTotal uint64
-	hasLast             bool
+	// CPU/red: acumulados de la muestra anterior y su instante.
+	lastBusy, lastTotal  uint64
+	lastUsageUsec        uint64
+	lastNetRx, lastNetTx uint64
+	lastAt               time.Time
+	hasLast              bool
 	// GPU: nvidia-smi es caro, se cachea 10 s.
-	gpuCache  *gpuMetric
+	gpuCache  []gpuMetric
 	gpuCached time.Time
 }
 
@@ -67,26 +78,63 @@ func newMetricsSampler() *metricsSampler {
 
 func (s *metricsSampler) sample() {
 	raw := platformMetrics()
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cores := raw.cpuCores
+	if cores <= 0 {
+		cores = float64(runtime.NumCPU())
+	}
 	cpu := 0.0
-	if s.hasLast && raw.cpuTotal > s.lastTotal {
-		busy := raw.cpuBusy - s.lastBusy
-		total := raw.cpuTotal - s.lastTotal
-		if total > 0 {
-			cpu = float64(busy) / float64(total) * 100
+	elapsed := now.Sub(s.lastAt).Seconds()
+	if s.hasLast && elapsed > 0 {
+		switch {
+		case raw.hasCPUUsage && raw.cpuUsageUsec >= s.lastUsageUsec:
+			// Contenedor: uso del cgroup sobre nucleos efectivos.
+			cpu = float64(raw.cpuUsageUsec-s.lastUsageUsec) / (elapsed * 1e6) / cores * 100
+		case raw.cpuTotal > s.lastTotal:
+			cpu = float64(raw.cpuBusy-s.lastBusy) / float64(raw.cpuTotal-s.lastTotal) * 100
+			if cores < float64(runtime.NumCPU()) {
+				// Sin cpu.stat: escalar el % del host al limite.
+				cpu *= float64(runtime.NumCPU()) / cores
+			}
 		}
 	}
-	s.lastBusy, s.lastTotal, s.hasLast = raw.cpuBusy, raw.cpuTotal, true
+	if cpu > 100 {
+		cpu = 100
+	}
+	var rxBps, txBps float64
+	if s.hasLast && elapsed > 0 {
+		if raw.netRx >= s.lastNetRx {
+			rxBps = float64(raw.netRx-s.lastNetRx) / elapsed
+		}
+		if raw.netTx >= s.lastNetTx {
+			txBps = float64(raw.netTx-s.lastNetTx) / elapsed
+		}
+	}
+	s.lastBusy, s.lastTotal = raw.cpuBusy, raw.cpuTotal
+	s.lastUsageUsec = raw.cpuUsageUsec
+	s.lastNetRx, s.lastNetTx = raw.netRx, raw.netTx
+	s.lastAt, s.hasLast = now, true
 	if time.Since(s.gpuCached) > 10*time.Second {
-		s.gpuCache = probeGPUMetric()
-		s.gpuCached = time.Now()
+		s.gpuCache = probeGPUMetrics()
+		s.gpuCached = now
+	}
+	if s.gpuCache == nil {
+		s.gpuCache = []gpuMetric{}
+	}
+	var first *gpuMetric
+	if len(s.gpuCache) > 0 {
+		first = &s.gpuCache[0]
 	}
 	s.history = append(s.history, metricsSample{
-		Time: time.Now().Unix(), CPU: round1(cpu),
+		Time: now.Unix(), CPU: round1(cpu), Cores: cores,
 		MemUsed: raw.memUsed, MemTotal: raw.memTotal,
 		DiskUsed: raw.diskUsed, DiskTotal: raw.diskTotal,
-		Load1: raw.load1, UptimeSec: raw.uptimeSec, GPU: s.gpuCache,
+		Load1: raw.load1, UptimeSec: raw.uptimeSec,
+		NetRxBps: round1(rxBps), NetTxBps: round1(txBps),
+		NetRxTotal: raw.netRx, NetTxTotal: raw.netTx,
+		GPU: first, GPUs: s.gpuCache,
 	})
 	if len(s.history) > metricsHistory {
 		s.history = append([]metricsSample{}, s.history[len(s.history)-metricsHistory:]...)
@@ -109,26 +157,41 @@ func (s *metricsSampler) latest() (metricsSample, bool) {
 	return h[len(h)-1], true
 }
 
-// probeGPUMetric: uso y VRAM via nvidia-smi si responde; nil si no.
-func probeGPUMetric() *gpuMetric {
+// parseGPUMetrics: todas las filas de nvidia-smi
+// --query-gpu=index,name,utilization.gpu,memory.used,memory.total.
+func parseGPUMetrics(out string) []gpuMetric {
+	var gpus []gpuMetric
+	for _, line := range strings.Split(out, "\n") {
+		parts := strings.Split(line, ",")
+		if len(parts) < 5 {
+			continue
+		}
+		idx, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil {
+			continue
+		}
+		util, _ := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+		used, _ := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
+		total, _ := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64)
+		gpus = append(gpus, gpuMetric{Index: idx, Name: strings.TrimSpace(parts[1]),
+			UtilPct: util, MemUsedMB: used, MemTotMB: total})
+	}
+	return gpus
+}
+
+// probeGPUMetrics: uso y VRAM de TODAS las GPU via nvidia-smi.
+func probeGPUMetrics() []gpuMetric {
 	path := findGPUCommand("nvidia-smi")
 	if path == "" {
 		return nil
 	}
 	out, err := runShort(path, 3*time.Second,
-		"--query-gpu=name,utilization.gpu,memory.used,memory.total",
+		"--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
 		"--format=csv,noheader,nounits")
 	if err != nil || out == "" {
 		return nil
 	}
-	parts := strings.Split(firstLine(out), ",")
-	if len(parts) < 4 {
-		return nil
-	}
-	util, _ := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-	used, _ := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
-	total, _ := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
-	return &gpuMetric{Name: strings.TrimSpace(parts[0]), UtilPct: util, MemUsedMB: used, MemTotMB: total}
+	return parseGPUMetrics(out)
 }
 
 // metricsLines para system_info: % actuales sin romper el formato.
@@ -140,7 +203,8 @@ func (a *app) metricsLines() []string {
 	if !ok {
 		return nil
 	}
-	lines := []string{fmt.Sprintf("cpu_uso_pct: %.1f", m.CPU)}
+	lines := []string{fmt.Sprintf("cpu_uso_pct: %.1f", m.CPU),
+		fmt.Sprintf("cpu_nucleos: %g", m.Cores)}
 	if m.MemTotal > 0 {
 		lines = append(lines, fmt.Sprintf("ram_uso_pct: %.1f", float64(m.MemUsed)/float64(m.MemTotal)*100))
 	}
@@ -150,9 +214,11 @@ func (a *app) metricsLines() []string {
 	if m.Load1 > 0 {
 		lines = append(lines, fmt.Sprintf("carga1: %.2f", m.Load1))
 	}
-	if m.GPU != nil {
-		lines = append(lines, fmt.Sprintf("gpu: %s uso %.0f%% vram %.0f/%.0f MB",
-			m.GPU.Name, m.GPU.UtilPct, m.GPU.MemUsedMB, m.GPU.MemTotMB))
+	lines = append(lines, fmt.Sprintf("red_bajada_bps: %.0f", m.NetRxBps),
+		fmt.Sprintf("red_subida_bps: %.0f", m.NetTxBps))
+	for _, g := range m.GPUs {
+		lines = append(lines, fmt.Sprintf("gpu%d: %s uso %.0f%% vram %.0f/%.0f MB",
+			g.Index, g.Name, g.UtilPct, g.MemUsedMB, g.MemTotMB))
 	}
 	return lines
 }
@@ -206,10 +272,15 @@ func (a *app) dashboardJSON(w http.ResponseWriter, r *http.Request) {
 	if a.metrics != nil {
 		muestras = a.metrics.snapshot()
 	}
+	cores := float64(runtime.NumCPU())
+	if len(muestras) > 0 && muestras[len(muestras)-1].Cores > 0 {
+		cores = muestras[len(muestras)-1].Cores
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"cpu_nucleos": runtime.NumCPU(),
-		"muestras":    muestras,
-		"totales":     a.dashboardTotals(),
+		"cpu_nucleos":      cores,
+		"cpu_nucleos_host": runtime.NumCPU(),
+		"muestras":         muestras,
+		"totales":          a.dashboardTotals(),
 	})
 }
 
@@ -228,10 +299,9 @@ func (a *app) dashboardPage(w http.ResponseWriter, r *http.Request) {
 	card("cpu", "CPU")
 	card("ram", "RAM")
 	card("disco", "Disco")
-	b.WriteString(`<div class="card metric" id="card-gpu" hidden><div class="metric-head"><span id="m-gpu-name">GPU</span>` +
-		`<strong id="m-gpu">—</strong></div>` +
-		`<canvas id="g-gpu" width="520" height="110" aria-label="Historial de GPU"></canvas>` +
-		`<div class="muted" id="d-gpu"></div></div></div>`)
+	card("red", "Red")
+	// Una tarjeta por GPU: dashboard.js las crea segun /dashboard.json.
+	b.WriteString(`<div id="gpu-cards" style="display:contents"></div></div>`)
 	// Tarjetas de totales: clic lleva a su seccion; dashboard.js las
 	// actualiza con el mismo polling.
 	b.WriteString(`<div class="totals-grid">`)

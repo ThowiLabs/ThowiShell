@@ -305,7 +305,8 @@ claro y oscuro.
   eliminar con `confirmButton`.
 - **Dashboard** (inicio tras login y raíz `/`; la terminal vive en
   `/terminal`): arriba las métricas en tarjetas en rejilla (CPU,
-  RAM, disco y GPU si hay) con valor grande, detalle corto y mini
+  RAM, disco, red ↓/↑ y una tarjeta por cada GPU que haya) con
+  valor grande, detalle corto y mini
   gráfica canvas propia con tokens (`--primary` sobre
   `--primary-container`); debajo, rectángulos de totales (tokens,
   túneles, procesos y clientes conectados) con icono en
@@ -316,7 +317,11 @@ claro y oscuro.
   última hora (tokens del panel por token; OAuth agrupado por
   cliente, último uso registrado al autenticar); el detalle muestra
   también el total autorizado (tokens del panel + clientes OAuth
-  con token vigente).
+  con token vigente). En contenedor, CPU/RAM muestran los núcleos
+  efectivos y el límite cgroup (v1/v2), no los del host; el detalle
+  de CPU dice «N núcleos de M del host» cuando hay límite. La red
+  suma interfaces sin loopback (Linux `/proc/net/dev`, Windows
+  `GetIfTable2Ex`).
 - La versión del binario se muestra discreta al pie del sidebar
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
 
@@ -345,3 +350,4 @@ claro y oscuro.
   localhost); en http de LAN se usa fallback con textarea temporal
   y `execCommand`. Al copiar, el boton muestra una palomita unos
   1,6 s; si falla, aviso breve y la URL seleccionable.
+

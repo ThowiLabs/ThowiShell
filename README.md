@@ -187,16 +187,22 @@ seccion **Procesos** lista, inicia (boton + modal), muestra logs en
 vivo y detiene con confirmacion.
 
 El **Dashboard** es la pantalla de inicio tras el login (la terminal
-vive en `/terminal`): muestra CPU, RAM, disco y GPU (si
-`nvidia-smi` responde) en vivo, con historial corto y mini graficas,
+vive en `/terminal`): muestra CPU, RAM, disco, trafico de red
+(bajada/subida) y una tarjeta por cada GPU que `nvidia-smi` liste,
+en vivo, con historial corto y mini graficas,
 y debajo los totales de tokens, tuneles, procesos y clientes
 conectados (credenciales MCP usadas en la ultima hora; OAuth
 agrupado por cliente). `/metrics` redirige al Dashboard por
 compatibilidad.
-Linux lee `/proc/stat`, `/proc/meminfo`, `statfs` y `/proc/uptime`;
+Linux lee `/proc/stat`, `/proc/meminfo`, `statfs`, `/proc/uptime` y
+`/proc/net/dev` (sin loopback); en contenedor respeta los limites
+cgroup v1/v2 (`cpu.max`/`cpuset`, `memory.max` y equivalentes v1):
+nucleos efectivos (pueden ser fraccionarios), % de CPU sobre ese
+limite usando `cpu.stat`, y RAM con el limite del contenedor.
 Windows usa `GetSystemTimes`, `GlobalMemoryStatusEx`,
-`GetDiskFreeSpaceEx` y `GetTickCount64`. `system_info` incluye los
-porcentajes actuales.
+`GetDiskFreeSpaceEx`, `GetTickCount64` y `GetIfTable2Ex`.
+`system_info` y `gpu_info` devuelven lo mismo: nucleos efectivos y
+todas las GPU detectadas.
 
 ## Enlaces de descarga
 
@@ -379,3 +385,4 @@ go build -ldflags "-X main.version=0.1.0" -o thowishell .
 
 Interfaz Material 3 claro/oscuro (sidebar, tarjetas, botones pill), tema persistido en el navegador.
 Reglas completas para mantener el diseno: [DESIGN.md](DESIGN.md).
+

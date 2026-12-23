@@ -143,14 +143,22 @@ func procValue(file, key string) string {
 	return ""
 }
 
-// systemStats: RAM, uptime y disco raiz desde /proc y statfs.
+// systemStats: RAM, uptime y disco raiz desde /proc y statfs. En
+// contenedor, ram_total es el limite cgroup si es menor que el host.
 func systemStats() []string {
 	var lines []string
-	if v := procValue("/proc/meminfo", "MemTotal:"); v != "" {
-		lines = append(lines, "ram_total: "+v)
-	}
-	if v := procValue("/proc/meminfo", "MemAvailable:"); v != "" {
-		lines = append(lines, "ram_disponible: "+v)
+	lim := linuxCgroupLimits()
+	if lim.memLimit > 0 {
+		lines = append(lines,
+			fmt.Sprintf("ram_total_gb: %.1f", float64(lim.memLimit)/1e9),
+			fmt.Sprintf("ram_usada_gb: %.1f", float64(lim.memUsed)/1e9))
+	} else {
+		if v := procValue("/proc/meminfo", "MemTotal:"); v != "" {
+			lines = append(lines, "ram_total: "+v)
+		}
+		if v := procValue("/proc/meminfo", "MemAvailable:"); v != "" {
+			lines = append(lines, "ram_disponible: "+v)
+		}
 	}
 	if data, err := os.ReadFile("/proc/uptime"); err == nil {
 		if fields := strings.Fields(string(data)); len(fields) > 0 {

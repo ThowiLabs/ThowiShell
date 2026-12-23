@@ -270,7 +270,13 @@ func toolWebfetch(raw json.RawMessage) (string, bool) {
 func (a *app) toolSystemInfo() (string, bool) {
 	host, _ := os.Hostname()
 	var b strings.Builder
-	fmt.Fprintf(&b, "thowishell: %s\nhostname: %s\nso: %s/%s\ncpu: %d\n", displayVersion(), host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
+	cores := float64(runtime.NumCPU())
+	if a.metrics != nil {
+		if m, ok := a.metrics.latest(); ok && m.Cores > 0 {
+			cores = m.Cores
+		}
+	}
+	fmt.Fprintf(&b, "thowishell: %s\nhostname: %s\nso: %s/%s\ncpu: %g\ncpu_host: %d\n", displayVersion(), host, runtime.GOOS, runtime.GOARCH, cores, runtime.NumCPU())
 	for _, line := range systemStats() {
 		b.WriteString(line + "\n")
 	}

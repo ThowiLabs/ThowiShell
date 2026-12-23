@@ -92,6 +92,14 @@ th{text-align:left;color:var(--on-surface-variant);font-size:10px;letter-spacing
 td{padding:13px 10px;border-bottom:1px solid var(--outline-variant);vertical-align:middle}
 tbody tr:hover{background:var(--surface-container)}
 .muted{color:var(--on-surface-variant);font-size:13px}
+.badge{display:inline-block;padding:3px 10px;border-radius:100px;background:var(--surface-container-high);color:var(--on-surface-variant);font-size:11px;font-weight:700;white-space:nowrap}
+.badge.ok{background:var(--success-bg);color:var(--success)}
+.metrics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.metric{margin-bottom:0}
+.metric-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px}
+.metric-head span{color:var(--on-surface-variant);font-size:12px;font-weight:800;letter-spacing:.8px;text-transform:uppercase}
+.metric-head strong{font-size:26px;letter-spacing:-.6px}
+.metric canvas{width:100%;height:110px;display:block}
 body.term-page{height:100dvh;overflow:hidden}
 body.term-page .main{height:100dvh;display:flex;flex-direction:column;min-height:0}
 body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}
@@ -259,6 +267,8 @@ var pageDescriptions = map[string]string{
 	"Tuneles":    "Tuneles Gradio de ThowiShell: publica un puerto local con una URL publica temporal.",
 	"Secretos":   "Secretos cifrados de ThowiShell: la IA pide el dato sin verlo nunca.",
 	"Descargas":  "Enlaces de descarga de ThowiShell: hasta 2 GiB, expiran en 24 horas.",
+	"Procesos":   "Procesos en segundo plano de ThowiShell: iniciar, ver logs y detener.",
+	"Metricas":   "Metricas en vivo de ThowiShell: CPU, RAM, disco y GPU.",
 	"Conectar":   "Conecta Claude, Codex, Muse u otro cliente MCP a ThowiShell por OAuth o token.",
 	"Autorizar":  "Autoriza un cliente MCP en ThowiShell (terminal web y servidor MCP).",
 	"Secreto":    "Guarda un secreto cifrado en ThowiShell sin compartirlo con la IA.",
@@ -345,6 +355,8 @@ func (a *app) nav(r *http.Request) string {
 		{"/tunnels", iconGlobe, "Tuneles"},
 		{"/secrets", iconLock, "Secretos"},
 		{"/downloads", iconDownload, "Descargas"},
+		{"/processes", iconProcess, "Procesos"},
+		{"/metrics", iconGauge, "Metricas"},
 		{"/connect", iconPlug, "Conectar"},
 	}
 	title := "Terminal"

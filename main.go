@@ -172,6 +172,8 @@ type app struct {
 	term    *termManager
 	limit   *loginLimiter
 	tunnels *tunnelManager
+	procs   *procManager
+	metrics *metricsSampler
 	// Clave de secretos permanentes: solo en memoria tras login.
 	secretsMu sync.Mutex
 	permKey   []byte
@@ -223,6 +225,8 @@ func run(args []string) error {
 	trust, _ := parseProxyTrust(cfg.TrustProxy) // validado en loadConfig
 	a := &app{cfg: cfg, store: st, limit: newLoginLimiter(st, trust)}
 	a.tunnels = newTunnelManager(st)
+	a.procs = newProcManager(a)
+	a.metrics = newMetricsSampler()
 	a.cleanupExpiredFill() // enlaces vencidos: fuera token y tunel propio
 	a.cleanupExpiredLinks()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
@@ -246,6 +250,7 @@ func run(args []string) error {
 			a.cleanupExpiredFill()
 			a.cleanupExpiredLinks()
 			a.purgeExpiredSecrets()
+			a.procs.cleanupDone()
 		}
 	}()
 	log.Printf("ThowiShell %s en http://0.0.0.0:%d (datos en %s, shell %s)", displayVersion(), cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
@@ -280,6 +285,13 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /downloads", a.requireAuth(a.createDownloadHandler))
 	mux.HandleFunc("POST /downloads/revoke/{id}", a.requireAuth(a.revokeDownloadHandler))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
+	mux.HandleFunc("GET /processes", a.requireAuth(a.processesPage))
+	mux.HandleFunc("POST /processes", a.requireAuth(a.createProcessHandler))
+	mux.HandleFunc("POST /processes/{id}/stop", a.requireAuth(a.stopProcessHandler))
+	mux.HandleFunc("POST /processes/{id}/remove", a.requireAuth(a.removeProcessHandler))
+	mux.HandleFunc("GET /processes/{id}/logs", a.requireAuth(a.processLogsHandler))
+	mux.HandleFunc("GET /metrics", a.requireAuth(a.metricsPage))
+	mux.HandleFunc("GET /metrics.json", a.requireAuth(a.metricsJSON))
 	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))
 	mux.HandleFunc("POST /tunnels/{id}/{action}", a.requireAuth(a.tunnelAction))

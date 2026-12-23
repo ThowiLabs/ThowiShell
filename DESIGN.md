@@ -139,7 +139,7 @@ claro y oscuro.
   `data-confirm-label` vía el helper `confirmButton`. No crear un
   diálogo por fila ni por página.
 - Aplica a: revocar token, detener y eliminar túnel, eliminar
-  secreto, revocar enlace de descarga, cerrar sesión (botón «Salir»
+  secreto, revocar enlace de descarga, detener o eliminar un proceso, cerrar sesión (botón «Salir»
   del sidebar, título «Cerrar sesion», acción en primario, no
   `danger`) y cualquier acción destructiva o irreversible nueva.
 
@@ -257,5 +257,13 @@ claro y oscuro.
 9. Título y descripción en `pageDescriptions`; logo/favicon salen
    del head común, sin base64 ni imágenes externas.
 
+- **Procesos**: lista en tarjeta con badge de estado (corriendo en
+  `--success-bg`, terminado neutro con exit code), iniciar solo con
+  botón + modal, logs en modal que se actualiza solo, detener y
+  eliminar con `confirmButton`.
+- **Métricas**: tarjetas en rejilla (CPU, RAM, disco y GPU si hay)
+  con valor grande, detalle corto y mini gráfica canvas propia con
+  tokens (`--primary` sobre `--primary-container`); se actualiza
+  cada 2 s sin recargar. Sin librerías externas ni base64.
 - La versión del binario se muestra discreta al pie del sidebar
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).

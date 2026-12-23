@@ -267,11 +267,14 @@ func toolWebfetch(raw json.RawMessage) (string, bool) {
 	return head + text, resp.StatusCode >= 400
 }
 
-func toolSystemInfo() (string, bool) {
+func (a *app) toolSystemInfo() (string, bool) {
 	host, _ := os.Hostname()
 	var b strings.Builder
 	fmt.Fprintf(&b, "thowishell: %s\nhostname: %s\nso: %s/%s\ncpu: %d\n", displayVersion(), host, runtime.GOOS, runtime.GOARCH, runtime.NumCPU())
 	for _, line := range systemStats() {
+		b.WriteString(line + "\n")
+	}
+	for _, line := range a.metricsLines() {
 		b.WriteString(line + "\n")
 	}
 	info := elevationInfo()

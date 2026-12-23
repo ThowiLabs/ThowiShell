@@ -128,11 +128,12 @@ Endpoint: `https://tu-dominio/mcp` (Streamable HTTP). Dos vías:
 OAuth 2.1 con registro dinámico y PKCE, o token Bearer creado en la
 pestaña **Tokens** del panel (guardado como hash, revocable).
 
-Herramientas (25): `list`, `read`, `write`, `edit`, `apply_patch`,
+Herramientas (30): `list`, `read`, `write`, `edit`, `apply_patch`,
 `glob`, `grep`, `shell`, `webfetch`, `share_file`, `request_upload`,
 `question`, `question_result`, `gpu_info`, `system_info`, `elevated_info`,
 `tunnel_create`, `tunnel_list`, `tunnel_stop`,
-`secret_request`, `secret_list`, `secret_delete`,
+`process_start`, `process_list`, `process_logs`, `process_stop`,
+`process_remove`, `secret_request`, `secret_list`, `secret_delete`,
 `download_create`, `download_list`, `download_revoke`. Todo como root.
 
 - `read` va por secciones con números de línea; `apply_patch` aplica
@@ -145,6 +146,28 @@ Herramientas (25): `list`, `read`, `write`, `edit`, `apply_patch`,
   `nvcc`, `rocm-smi`... en PATH y rutas conocidas de cada sistema),
   dispositivos, librerías y torch, con pistas si no se detecta. No
   falla sin GPU.
+
+## Procesos en segundo plano y metricas
+
+`process_start` arranca un comando que sigue corriendo tras la llamada
+y tras desconexiones (servidor, entrenamiento, watcher), con
+`env_secrets`, `elevated` y `sudo_secret` igual que `shell`.
+`process_logs` lee la salida por offsets sin repetir (buffer en anillo
+de 2 MiB), `process_list` muestra estado, exit_code y CPU/RAM, y
+`process_stop` detiene el arbol de procesos. Maximo 32 simultaneos.
+El registro vive en SQLite: si ThowiShell reinicia, un proceso que siga
+vivo se re-detecta por pid y queda adoptado (se puede detener; sus logs
+anteriores no se conservan), y uno muerto queda terminado con
+exit_code -1. Los terminados se limpian a las 24 h. En el panel, la
+seccion **Procesos** lista, inicia (boton + modal), muestra logs en
+vivo y detiene con confirmacion.
+
+La seccion **Metricas** del panel muestra CPU, RAM, disco y GPU (si
+`nvidia-smi` responde) en vivo, con historial corto y mini graficas.
+Linux lee `/proc/stat`, `/proc/meminfo`, `statfs` y `/proc/uptime`;
+Windows usa `GetSystemTimes`, `GlobalMemoryStatusEx`,
+`GetDiskFreeSpaceEx` y `GetTickCount64`. `system_info` incluye los
+porcentajes actuales.
 
 ## Enlaces de descarga
 

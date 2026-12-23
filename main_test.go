@@ -114,8 +114,8 @@ func TestMCPConToken(t *testing.T) {
 	}
 	out := mcpCall(t, srv, tok, "tools/list", nil)
 	tools := out["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 25 {
-		t.Fatalf("esperaba 25 herramientas: %v", out)
+	if len(tools) != 30 {
+		t.Fatalf("esperaba 30 herramientas: %v", out)
 	}
 	out = mcpCall(t, srv, tok, "tools/call", map[string]any{
 		"name": "shell", "arguments": map[string]any{"command": "echo hola-thowishell"}})

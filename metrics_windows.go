@@ -1,0 +1,60 @@
+//go:build windows
+
+package main
+
+import (
+	"os"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type rawMetrics struct {
+	cpuBusy, cpuTotal   uint64
+	memUsed, memTotal   uint64
+	diskUsed, diskTotal uint64
+	load1               float64
+	uptimeSec           int64
+}
+
+var procGetSystemTimes = kernel32.NewProc("GetSystemTimes")
+
+func platformMetrics() rawMetrics {
+	var m rawMetrics
+	var idle, kernel, user windows.Filetime
+	if r, _, _ := procGetSystemTimes.Call(
+		uintptr(unsafe.Pointer(&idle)),
+		uintptr(unsafe.Pointer(&kernel)),
+		uintptr(unsafe.Pointer(&user))); r != 0 {
+		// kernel incluye idle: busy = kernel+user-idle, total = kernel+user.
+		k, u, i := uint64(kernel.Nanoseconds()), uint64(user.Nanoseconds()), uint64(idle.Nanoseconds())
+		m.cpuTotal = k + u
+		if m.cpuTotal > i {
+			m.cpuBusy = m.cpuTotal - i
+		}
+	}
+	ms := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
+	if r, _, _ := procGlobalMemory.Call(uintptr(unsafe.Pointer(&ms))); r != 0 {
+		m.memTotal = ms.TotalPhys
+		if ms.TotalPhys > ms.AvailPhys {
+			m.memUsed = ms.TotalPhys - ms.AvailPhys
+		}
+	}
+	drive := os.Getenv("SystemDrive")
+	if drive == "" {
+		drive = "C:"
+	}
+	if dir, err := windows.UTF16PtrFromString(drive + `\`); err == nil {
+		var freeAvail, total, free uint64
+		if err := windows.GetDiskFreeSpaceEx(dir, &freeAvail, &total, &free); err == nil {
+			m.diskTotal = total
+			if total > freeAvail {
+				m.diskUsed = total - freeAvail
+			}
+		}
+	}
+	if r, _, _ := procGetTickCount64.Call(); r != 0 {
+		m.uptimeSec = int64(r) / 1000
+	}
+	return m
+}

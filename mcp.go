@@ -119,6 +119,16 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str, "literal": boolean, "max_results": num}, "pattern")},
 		{"name": "shell", "description": "Ejecuta un comando en la shell del sistema (bash en Linux, PowerShell en Windows) con los privilegios del proceso y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (bash: $HF_TOKEN, PowerShell: $env:HF_TOKEN) y NUNCA los imprimas. Con elevated:true ejecuta con permisos elevados si el acceso real del usuario lo permite (Linux: root o sudo, con sudo_secret si sudo pide contrasena; Windows: administrador o aviso UAC). Consulta elevated_info antes para saber si se puede y como; sin elevated nunca eleva.",
 			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num, "env_secrets": strList, "elevated": boolean, "sudo_secret": str}, "command")},
+		{"name": "process_start", "description": "Arranca un comando en segundo plano que sigue corriendo tras la llamada y tras desconexiones (servidor, entrenamiento, watcher). Devuelve id y pid. Lee su salida con process_logs por offset, lista con process_list y deten con process_stop. Acepta env_secrets, elevated y sudo_secret igual que shell. Maximo 32 simultaneos.",
+			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "name": str, "env_secrets": strList, "elevated": boolean, "sudo_secret": str}, "command")},
+		{"name": "process_list", "description": "Lista procesos en segundo plano: id, nombre, comando, pid, estado, exit_code, inicio, duracion y CPU/RAM si corre.",
+			"inputSchema": obj(map[string]any{})},
+		{"name": "process_logs", "description": "Salida combinada de un proceso en segundo plano con offsets absolutos: pasa offset=hasta de la llamada anterior para recibir solo lo nuevo sin repetir; sin offset devuelve la cola (tail bytes). Buffer en anillo de 2 MiB; truncado=true si el offset ya salio del buffer.",
+			"inputSchema": obj(map[string]any{"id": num, "offset": num, "tail": num}, "id")},
+		{"name": "process_stop", "description": "Detiene un proceso en segundo plano y su arbol: suave primero y forzado si no muere en 5 s; force=true mata ya.",
+			"inputSchema": obj(map[string]any{"id": num, "force": boolean}, "id")},
+		{"name": "process_remove", "description": "Elimina el registro y logs de un proceso ya terminado (los terminados se limpian solos a las 24 h).",
+			"inputSchema": obj(map[string]any{"id": num}, "id")},
 		{"name": "elevated_info", "description": "Dice si shell con elevated:true puede elevar en esta maquina y como: ya_elevado, puede_elevar, metodo (root, sudo-sin-password, sudo-con-secreto, administrador, uac, ninguno), sudo_disponible, sudo_sin_password, es_admin_windows y detalle accionable.",
 			"inputSchema": obj(map[string]any{})},
 		{"name": "webfetch", "description": "GET a una URL http/https. format: markdown (defecto, conversion basica), text o html. Tope 200 KB.",
@@ -245,12 +255,22 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 		return text(a.toolQuestion(raw))
 	case "question_result":
 		return text(a.toolQuestionResult(raw))
+	case "process_start":
+		return text(a.toolProcessStart(raw))
+	case "process_list":
+		return text(a.toolProcessList())
+	case "process_logs":
+		return text(a.toolProcessLogs(raw))
+	case "process_stop":
+		return text(a.toolProcessStop(raw))
+	case "process_remove":
+		return text(a.toolProcessRemove(raw))
 	case "elevated_info":
 		return text(toolElevatedInfo())
 	case "gpu_info":
 		return text(toolGPUInfo())
 	case "system_info":
-		return text(toolSystemInfo())
+		return text(a.toolSystemInfo())
 	case "secret_request":
 		return text(a.toolSecretRequest(raw))
 	case "secret_list":

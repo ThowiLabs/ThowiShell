@@ -171,6 +171,15 @@ Herramientas (30): `list`, `read`, `write`, `edit`, `apply_patch`,
   dispositivos, librerías y torch, con pistas si no se detecta. No
   falla sin GPU.
 
+## Taste (preferencias del usuario)
+
+Taste guarda como te gusta trabajar para que los agentes lo apliquen sin que se lo repitas, en dos niveles:
+
+- **Global**: en ThowiShell (panel **Taste**), aplica a todo proyecto.
+- **Proyecto**: en `.thowishell/taste.md` dentro del proyecto, markdown editable a mano y versionable. Si borras el proyecto se va con el; un proyecto nuevo empieza limpio salvo el global. El proyecto gana en conflicto.
+
+Herramientas MCP: `taste_get` (global+proyecto combinados, con referencias a `AGENTS.md`/`DESIGN.md` si existen), `taste_learn` (guarda una preferencia cuando corrijas al agente, sin duplicar parecidas) y `taste_forget`. La obligacion de consultar el taste antes de la primera edicion va en la descripcion de `write`/`edit`/`apply_patch`/`shell`, que los clientes leen siempre; no se inyecta en cada llamada.
+
 ## Procesos en segundo plano y dashboard
 
 `process_start` arranca un comando que sigue corriendo tras la llamada

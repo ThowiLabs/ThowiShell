@@ -101,6 +101,7 @@ func (a *app) nav(r *http.Request) string {
 		{Href: "/secrets", Icon: iconLock, Label: "Secretos"},
 		{Href: "/downloads", Icon: iconDownload, Label: "Descargas"},
 		{Href: "/processes", Icon: iconProcess, Label: "Procesos"},
+		{Href: "/taste", Icon: iconTaste, Label: "Taste"},
 		{Href: "/connect", Icon: iconPlug, Label: "Conectar"},
 	}
 	title := "Dashboard"

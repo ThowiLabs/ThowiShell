@@ -66,6 +66,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": version,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "thowishell", "version": version},
+			"instructions":    "TASTE OBLIGATORIO: antes de tu primera edicion en un proyecto llama taste_get con su ruta y aplica esas preferencias; si el usuario corrige tu estilo, guardalo con taste_learn.",
 		})
 	case "ping":
 		rpcResult(w, req.ID, map[string]any{})
@@ -80,7 +81,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 			rpcError(w, req.ID, -32602, "invalid params")
 			return
 		}
-		content, isErr := a.callTool(p.Name, p.Arguments)
+		content, isErr := a.callToolAs(p.Name, p.Arguments, a.store.bearerIdentity(tok))
 		rpcResult(w, req.ID, map[string]any{
 			"content": content,
 			"isError": isErr,
@@ -107,17 +108,17 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"path": str, "pattern": str}, "path")},
 		{"name": "read", "description": "Lee un archivo de texto con numeros de linea, por secciones: offset es la primera linea (1-based) y limit cuantas. Si path es un directorio, lo lista.",
 			"inputSchema": obj(map[string]any{"path": str, "offset": num, "limit": num}, "path")},
-		{"name": "write", "description": "Escribe un archivo de texto, creando directorios padre si faltan.",
+		{"name": "write", "description": "Escribe un archivo de texto, creando directorios padre si faltan." + tasteObligation,
 			"inputSchema": obj(map[string]any{"path": str, "content": str}, "path", "content")},
-		{"name": "edit", "description": "Reemplaza old_text por new_text en un archivo; old_text debe aparecer exactamente una vez.",
+		{"name": "edit", "description": "Reemplaza old_text por new_text en un archivo; old_text debe aparecer exactamente una vez." + tasteObligation,
 			"inputSchema": obj(map[string]any{"path": str, "old_text": str, "new_text": str}, "path", "old_text", "new_text")},
-		{"name": "apply_patch", "description": "Aplica un diff unificado multi-archivo (crear, modificar, borrar). Todo o nada: si un hunk no aplica, no se toca ningun archivo.",
+		{"name": "apply_patch", "description": "Aplica un diff unificado multi-archivo (crear, modificar, borrar). Todo o nada: si un hunk no aplica, no se toca ningun archivo." + tasteObligation,
 			"inputSchema": obj(map[string]any{"patch": str}, "patch")},
 		{"name": "glob", "description": "Lista archivos que coinciden con un patron glob; ** cruza directorios (ej. **/*.go).",
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str}, "pattern")},
 		{"name": "grep", "description": "Busca en un archivo o directorio (recursivo, salta .git, node_modules y binarios). Regex por defecto; literal=true busca texto exacto. Devuelve archivo:linea:texto.",
 			"inputSchema": obj(map[string]any{"pattern": str, "path": str, "literal": boolean, "max_results": num}, "pattern")},
-		{"name": "shell", "description": "Ejecuta un comando en la shell del sistema (bash en Linux, PowerShell en Windows) con los privilegios del proceso y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (bash: $HF_TOKEN, PowerShell: $env:HF_TOKEN) y NUNCA los imprimas. Con elevated:true ejecuta con permisos elevados si el acceso real del usuario lo permite (Linux: root o sudo, con sudo_secret si sudo pide contrasena; Windows: administrador o aviso UAC). Consulta elevated_info antes para saber si se puede y como; sin elevated nunca eleva.",
+		{"name": "shell", "description": "Ejecuta un comando en la shell del sistema (bash en Linux, PowerShell en Windows) con los privilegios del proceso y devuelve salida y codigo de salida. env_secrets inyecta secretos guardados como variables de entorno sin que veas su valor: usalos en el comando (bash: $HF_TOKEN, PowerShell: $env:HF_TOKEN) y NUNCA los imprimas. Con elevated:true ejecuta con permisos elevados si el acceso real del usuario lo permite (Linux: root o sudo, con sudo_secret si sudo pide contrasena; Windows: administrador o aviso UAC). Consulta elevated_info antes para saber si se puede y como; sin elevated nunca eleva." + tasteObligation,
 			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "timeout_seconds": num, "env_secrets": strList, "elevated": boolean, "sudo_secret": str}, "command")},
 		{"name": "process_start", "description": "Arranca un comando en segundo plano que sigue corriendo tras la llamada y tras desconexiones (servidor, entrenamiento, watcher). Devuelve id y pid. Lee su salida con process_logs por offset, lista con process_list y deten con process_stop. Acepta env_secrets, elevated y sudo_secret igual que shell. Maximo 32 simultaneos.",
 			"inputSchema": obj(map[string]any{"command": str, "cwd": str, "name": str, "env_secrets": strList, "elevated": boolean, "sudo_secret": str}, "command")},
@@ -163,6 +164,12 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "download_revoke", "description": "Revoca un enlace de descarga por id; deja de funcionar al instante.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
+		{"name": "taste_get", "description": "Preferencias del usuario (taste): global de ThowiShell + .thowishell/taste.md del proyecto, combinadas (el proyecto gana en conflicto), mas referencias a AGENTS.md/DESIGN.md si existen." + tasteObligation,
+			"inputSchema": obj(map[string]any{"project": str})},
+		{"name": "taste_learn", "description": "Guarda una preferencia del usuario cuando te corrija el estilo o te diga como le gusta trabajar. scope=project (defecto, requiere project, va a .thowishell/taste.md) o scope=global (aplica a todo). No duplica si ya existe una parecida.",
+			"inputSchema": obj(map[string]any{"preference": str, "scope": str, "project": str}, "preference")},
+		{"name": "taste_forget", "description": "Elimina una preferencia del taste por id (el de taste_get) o por texto. scope=project (defecto, requiere project) o scope=global.",
+			"inputSchema": obj(map[string]any{"id": num, "text": str, "scope": str, "project": str})},
 	}
 }
 
@@ -176,6 +183,10 @@ func capOutput(s string) string {
 }
 
 func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool) {
+	return a.callToolAs(name, raw, "")
+}
+
+func (a *app) callToolAs(name string, raw json.RawMessage, origin string) ([]map[string]any, bool) {
 	text := func(t string, isErr bool) ([]map[string]any, bool) { return textBlock(t), isErr }
 	switch name {
 	case "shell":
@@ -281,6 +292,12 @@ func (a *app) callTool(name string, raw json.RawMessage) ([]map[string]any, bool
 		return text(a.toolDownloadCreate(raw))
 	case "download_list":
 		return text(a.toolDownloadList())
+	case "taste_get":
+		return text(a.toolTasteGet(raw))
+	case "taste_learn":
+		return text(a.toolTasteLearn(raw, origin))
+	case "taste_forget":
+		return text(a.toolTasteForget(raw))
 	case "download_revoke":
 		return text(a.toolDownloadRevoke(raw))
 	case "tunnel_create":

@@ -326,6 +326,14 @@ claro y oscuro.
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
 
 
+## Taste
+
+- Pagina **Taste** en el sidebar: preferencias globales en tabla
+  (texto, fecha, origen), agregar/editar solo con boton + modal,
+  eliminar con confirmacion Material que nombra la preferencia.
+- Nota visible de que el taste de proyecto vive en
+  `.thowishell/taste.md` y gana en conflicto. Sin textos largos.
+
 ## Estructura del frontend
 
 - `templates/head.html`: head compartido (SEO, favicon, manifest,

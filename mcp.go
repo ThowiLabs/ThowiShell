@@ -84,7 +84,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 			rpcError(w, req.ID, -32602, "invalid params")
 			return
 		}
-		text, isErr := callTool(p.Name, p.Arguments)
+		text, isErr := a.callTool(p.Name, p.Arguments)
 		rpcResult(w, req.ID, map[string]any{
 			"content": []map[string]any{{"type": "text", "text": text}},
 			"isError": isErr,
@@ -113,6 +113,12 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"path": str, "content": str}, "path", "content")},
 		{"name": "list_dir", "description": "Lista un directorio con tipo y tamano.",
 			"inputSchema": obj(map[string]any{"path": str}, "path")},
+		{"name": "tunnel_create", "description": "Publica un puerto local con un tunel Gradio y devuelve su URL publica gradio.live. El servicio local debe estar escuchando ya.",
+			"inputSchema": obj(map[string]any{"port": num, "name": str}, "port")},
+		{"name": "tunnel_list", "description": "Lista los tuneles Gradio con id, puerto, URL publica y estado.",
+			"inputSchema": obj(map[string]any{})},
+		{"name": "tunnel_stop", "description": "Detiene un tunel Gradio por id. La fila se conserva y puede reactivarse desde el panel.",
+			"inputSchema": obj(map[string]any{"id": num}, "id")},
 	}
 }
 
@@ -137,7 +143,7 @@ func shellEnv() []string {
 	return env
 }
 
-func callTool(name string, raw json.RawMessage) (string, bool) {
+func (a *app) callTool(name string, raw json.RawMessage) (string, bool) {
 	switch name {
 	case "exec":
 		var a struct {
@@ -242,6 +248,35 @@ func callTool(name string, raw json.RawMessage) (string, bool) {
 			fmt.Fprintf(&b, "%s\t%s\t%d\n", kind, e.Name(), size)
 		}
 		return capOutput(b.String()), false
+	case "tunnel_create":
+		var args struct {
+			Port int    `json:"port"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil || args.Port == 0 {
+			return "port es obligatorio", true
+		}
+		row, err := a.tm().create(args.Name, args.Port)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.Marshal(row)
+		return string(out), false
+	case "tunnel_list":
+		out, _ := json.Marshal(a.tm().list())
+		return string(out), false
+	case "tunnel_stop":
+		var args struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &args); err != nil || args.ID == 0 {
+			return "id es obligatorio", true
+		}
+		if _, err := a.store.tunnelByID(args.ID); err != nil {
+			return fmt.Sprintf("tunel %d no existe", args.ID), true
+		}
+		a.tm().stop(args.ID, false)
+		return fmt.Sprintf("tunel %d detenido", args.ID), false
 	default:
 		return "herramienta desconocida: " + name, true
 	}

@@ -59,6 +59,7 @@ func (a *app) nav(r *http.Request) string {
 	return `<header class="top"><div class="brand">ThowiShell</div><nav class="nav">` +
 		`<a href="/">` + iconTerm + `Terminal</a>` +
 		`<a href="/tokens">` + iconKey + `Tokens</a>` +
+		`<a href="/tunnels">` + iconGlobe + `Tuneles</a>` +
 		`<a href="/connect">` + iconPlug + `Conectar</a>` +
 		`<form method="post" action="/logout" style="margin:0"><input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
 		`<button type="submit" title="Salir">` + iconLogout + `</button></form></nav></header>`

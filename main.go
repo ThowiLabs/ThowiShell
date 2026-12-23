@@ -117,10 +117,11 @@ func loadConfig(args []string) (config, error) {
 }
 
 type app struct {
-	cfg   config
-	store *store
-	term  terminal.HTTP
-	limit *rateLimiter
+	cfg     config
+	store   *store
+	term    terminal.HTTP
+	limit   *rateLimiter
+	tunnels *tunnelManager
 }
 
 func main() {
@@ -155,6 +156,9 @@ func run(args []string) error {
 	}
 	home, _ := os.UserHomeDir()
 	a := &app{cfg: cfg, store: st, limit: newRateLimiter()}
+	a.tunnels = newTunnelManager(st)
+	a.tunnels.relaunch() // los tuneles activos se relanzan solos
+	defer a.tunnels.closeAll()
 	a.term = terminal.HTTP{
 		Manager: terminal.New(terminal.Config{Shell: "/bin/bash", Cwd: home, MaxSessions: 8, IdleTimeout: 30 * time.Minute}),
 		Owner:   func(r *http.Request) string { return "admin" },
@@ -190,6 +194,9 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /tokens", a.requireAuth(a.createToken))
 	mux.HandleFunc("POST /tokens/{id}/revoke", a.requireAuth(a.revokeToken))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
+	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
+	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))
+	mux.HandleFunc("POST /tunnels/{id}/{action}", a.requireAuth(a.tunnelAction))
 	// Terminal (auth + CSRF)
 	mux.HandleFunc("POST /terminal/sesiones", a.requireAuth(a.term.Create))
 	mux.HandleFunc("GET /terminal/sesiones/{id}/flujo", a.requireAuth(a.term.Stream))

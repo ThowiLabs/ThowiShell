@@ -48,8 +48,8 @@ Endpoint: `https://tu-dominio/mcp` (Streamable HTTP). Dos vías:
 OAuth 2.1 con registro dinámico y PKCE, o token Bearer creado en la
 pestaña **Tokens** del panel (guardado como hash, revocable).
 
-Herramientas: `exec`, `read_file`, `write_file`, `list_dir`. Todo como
-root.
+Herramientas: `exec`, `read_file`, `write_file`, `list_dir`,
+`tunnel_create`, `tunnel_list`, `tunnel_stop`. Todo como root.
 
 ### Claude / Muse
 
@@ -87,6 +87,21 @@ descubrimiento es automático
 (`/.well-known/oauth-protected-resource` y
 `/.well-known/oauth-authorization-server`). Si acepta cabeceras, usa
 `Authorization: Bearer TU_TOKEN`.
+
+## Tuneles Gradio
+
+La pestana **Tuneles** publica un puerto local con una URL publica
+`https://<algo>.gradio.live`, sin abrir puertos ni dominio propio: el
+cliente FRP nativo de Gradio va dentro del binario (sin `frpc` ni
+descargas). El servicio local debe estar escuchando antes de crear el
+tunel. Los tuneles se guardan en SQLite y los activos se relanzan solos
+al arrancar ThowiShell, recuperando la misma URL. Detener conserva la
+fila para reactivarla; eliminar la borra.
+
+Por MCP es lo mismo: `tunnel_create` con `port` (y `name` opcional)
+devuelve la URL publica, `tunnel_list` lista y `tunnel_stop` detiene
+por `id`. Ojo: la URL publica no lleva la proteccion del panel; quien
+la tenga entra al servicio publicado.
 
 ## Seguridad
 

@@ -120,7 +120,7 @@ func loadConfig(args []string) (config, error) {
 type app struct {
 	cfg     config
 	store   *store
-	term    terminal.HTTP
+	term    *termManager
 	limit   *rateLimiter
 	tunnels *tunnelManager
 	// Clave de secretos permanentes: solo en memoria tras login.
@@ -168,10 +168,7 @@ func run(args []string) error {
 	a.cleanupExpiredLinks()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
-	a.term = terminal.HTTP{
-		Manager: terminal.New(terminal.Config{Shell: "/bin/bash", Cwd: home, MaxSessions: 8, IdleTimeout: 30 * time.Minute}),
-		Owner:   func(r *http.Request) string { return "admin" },
-	}
+	a.term = newTermManager(home)
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           a.routes(),
@@ -228,17 +225,17 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))
 	mux.HandleFunc("POST /tunnels/{id}/{action}", a.requireAuth(a.tunnelAction))
 	// Terminal (auth + CSRF)
-	mux.HandleFunc("POST /terminal/sesiones", a.requireAuth(a.term.Create))
-	mux.HandleFunc("GET /terminal/sesiones/{id}/flujo", a.requireAuth(a.term.Stream))
-	mux.HandleFunc("POST /terminal/sesiones/{id}/entrada", a.requireAuth(a.term.Input))
-	mux.HandleFunc("POST /terminal/sesiones/{id}/tamano", a.requireAuth(a.term.Resize))
-	mux.HandleFunc("POST /terminal/sesiones/{id}/cerrar", a.requireAuth(a.term.Close))
+	mux.HandleFunc("POST /terminal/sesiones", a.requireAuth(a.term.createOrResume))
+	mux.HandleFunc("GET /terminal/sesiones/{id}/flujo", a.requireAuth(a.term.stream))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/entrada", a.requireAuth(a.term.input))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/tamano", a.requireAuth(a.term.resize))
+	mux.HandleFunc("POST /terminal/sesiones/{id}/cerrar", a.requireAuth(a.term.close))
 	// Assets sin CDN
 	mux.HandleFunc("GET /assets/thowikit.css", asset(design.CSS(), "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/xterm.css", asset(terminal.VendorCSS(), "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /assets/xterm.js", asset(terminal.VendorJS(), "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /assets/addon-fit.js", asset(terminal.FitJS(), "text/javascript; charset=utf-8"))
-	mux.HandleFunc("GET /assets/terminal.js", asset(terminal.JS(), "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET /assets/terminal.js", asset(terminalJS, "text/javascript; charset=utf-8"))
 	// MCP + OAuth
 	mux.HandleFunc("POST /mcp", a.mcp)
 	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {

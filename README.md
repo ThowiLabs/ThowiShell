@@ -5,9 +5,20 @@ contenedores y VMs: todo corre como root y quien se autentica tiene
 permiso absoluto. No hay scopes ni niveles de permiso; el único scope
 nominal OAuth es `root`.
 
-Usa los componentes `terminal` (PTY real + xterm.js) y `design` de
-[thowikit](https://github.com/ThowiLabs/thowikit). Sin CDN: todos los
-assets van embebidos.
+Usa xterm.js y `design` de
+[thowikit](https://github.com/ThowiLabs/thowikit), con PTY propio.
+Sin CDN: todos los assets van embebidos.
+
+La terminal ocupa todo el ancho y alto del contenido y está pensada
+para conexiones inestables: la sesión PTY vive en el servidor y
+sobrevive a desconexiones y recargas (misma shell, cwd y programas;
+expira tras 60 min sin cliente). El cliente reconecta solo con
+backoff exponencial, retoma la salida por offset desde un buffer de
+1 MiB sin duplicar ni perder lo generado durante la caída, encola la
+entrada tecleada sin red y la reenvía con secuencia para no
+duplicarla. El flujo SSE lleva ping cada 10 s para detectar
+conexiones muertas y atravesar proxies/túneles que cortan
+conexiones largas. Un punto en la esquina indica el estado.
 
 ## Arranque
 

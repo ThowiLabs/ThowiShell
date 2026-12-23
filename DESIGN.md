@@ -156,11 +156,24 @@ claro y oscuro.
 
 ## Terminal
 
-- xterm a todo el ancho y alto útil, dentro del layout común.
+- La terminal usa **todo el ancho y alto del área de contenido**,
+  como una terminal real: sin tarjeta, sin márgenes ni altura fija;
+  solo descuenta la topbar. La página no hace scroll; el scroll es
+  interno de la terminal.
+- Al redimensionar la ventana, colapsar la sidebar o cambiar el
+  tema, el tamaño (columnas/filas) se recalcula y se manda al PTY.
 - **Sin scrollbar visible** (la rueda y el teclado siguen
   funcionando).
 - Colores de la terminal teñidos según el tema claro/oscuro activo,
   y cambian al alternar el tema sin recargar.
+- La sesión vive en el servidor y **sobrevive a desconexiones**:
+  recargar o perder la red reengancha a la misma shell (mismo cwd y
+  programas). Expira tras 60 min sin cliente conectado.
+- Reconexión automática con backoff; la salida se retoma por offset
+  sin duplicar ni perder lo generado durante la caída, y la entrada
+  tecleada sin red se encola y se envía al volver, sin duplicar.
+- Estado de conexión: un solo punto (verde conectado, ámbar
+  pulsante reconectando, rojo cerrada), sin textos explicativos.
 
 ## Accesibilidad básica
 

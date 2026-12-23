@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/ThowiLabs/thowikit/terminal"
 )
 
 func TestArgon2id(t *testing.T) {
@@ -56,8 +54,7 @@ func testApp(t *testing.T) (*app, *httptest.Server) {
 		t.Fatal(err)
 	}
 	a := &app{cfg: config{Port: 8080}, store: st, limit: newRateLimiter()}
-	a.term = terminal.HTTP{Manager: terminal.New(terminal.Config{Shell: "/bin/bash"}),
-		Owner: func(r *http.Request) string { return "admin" }}
+	a.term = newTermManager(t.TempDir())
 	srv := httptest.NewServer(a.routes())
 	t.Cleanup(srv.Close)
 	return a, srv

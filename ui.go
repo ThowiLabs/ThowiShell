@@ -82,7 +82,15 @@ th{text-align:left;color:var(--on-surface-variant);font-size:10px;letter-spacing
 td{padding:13px 10px;border-bottom:1px solid var(--outline-variant);vertical-align:middle}
 tbody tr:hover{background:var(--surface-container)}
 .muted{color:var(--on-surface-variant);font-size:13px}
-#term{height:calc(100vh - 170px);background:var(--surface);border:1px solid var(--outline-variant);border-radius:var(--radius);padding:12px;overflow:hidden;box-shadow:var(--shadow)}
+body.term-page{height:100dvh;overflow:hidden}
+body.term-page .main{height:100dvh;display:flex;flex-direction:column;min-height:0}
+body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}
+#term{flex:1;min-width:0;min-height:0;position:relative;background:var(--surface);padding:10px 12px;overflow:hidden}
+#term .xterm{height:100%}
+.term-status{position:absolute;top:10px;right:12px;width:9px;height:9px;border-radius:50%;background:var(--success);z-index:5;pointer-events:none;transition:background .2s}
+.term-status[data-estado="reconectando"]{background:#e8a13d;animation:term-pulse 1s ease-in-out infinite}
+.term-status[data-estado="cerrada"]{background:var(--danger);animation:none}
+@keyframes term-pulse{50%{opacity:.35}}
 #term .xterm,#term .xterm-viewport,#term .xterm-screen{scrollbar-width:none;-ms-overflow-style:none}
 #term .xterm-viewport::-webkit-scrollbar,#term::-webkit-scrollbar{display:none;width:0;height:0}
 .tk-keys{background:var(--surface-container)!important;border-color:var(--outline-variant)!important}
@@ -125,7 +133,7 @@ const themeInit = `<script>(function(){try{var t=localStorage.getItem('thowishel
 const themeJS = `<script>(function(){
 function termTheme(){if(!window.__thowiTerm)return;var d=document.documentElement.dataset.theme==='dark';
 window.__thowiTerm.term.options.theme=d?{background:'#141218',foreground:'#e6e0e9',cursor:'#d0bcff',cursorAccent:'#141218',selectionBackground:'rgba(208,188,255,.35)',black:'#211f26',red:'#ffb4ab',green:'#a5d68c',yellow:'#f2ca63',blue:'#d0bcff',magenta:'#efb8c8',cyan:'#a8c7fa',white:'#e6e0e9',brightBlack:'#938f99',brightWhite:'#ffffff'}:{background:'#fdf7ff',foreground:'#1d1b20',cursor:'#6750a4',cursorAccent:'#fdf7ff',selectionBackground:'rgba(103,80,164,.30)',black:'#1d1b20',red:'#ba1a1a',green:'#386a20',yellow:'#785900',blue:'#6750a4',magenta:'#7d5260',cyan:'#00639b',white:'#f7f1fa',brightBlack:'#79747e',brightWhite:'#ffffff'};}
-window.__thowiPaintTheme=function(){var b=document.getElementById('themeToggle');if(b)b.innerHTML=document.documentElement.dataset.theme==='dark'?` + "`" + iconSun + "`" + `:` + "`" + iconMoon + "`" + `;termTheme();};
+window.__thowiPaintTheme=function(){if(window.__thowiTerm&&window.__thowiTerm.fit)window.__thowiTerm.fit();var b=document.getElementById('themeToggle');if(b)b.innerHTML=document.documentElement.dataset.theme==='dark'?` + "`" + iconSun + "`" + `:` + "`" + iconMoon + "`" + `;termTheme();};
 var t=document.getElementById('themeToggle');
 if(t)t.addEventListener('click',function(){var n=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem('thowishell-theme',n)}catch(e){}window.__thowiPaintTheme();});
 var m=document.getElementById('menuToggle'),scrim=document.getElementById('sidebarScrim');
@@ -203,12 +211,18 @@ func confirmButton(action, title, text, label, icon, class string) string {
 		` data-confirm-label="` + html.EscapeString(label) + `">` + icon + `</button>`
 }
 
-func pageHead(title string) string {
+func pageHead(title string) string { return pageHeadClass(title, "") }
+
+func pageHeadClass(title, class string) string {
+	body := "<body>"
+	if class != "" {
+		body = `<body class="` + class + `">`
+	}
 	return `<!doctype html><html lang="es"><head><meta charset="utf-8">` +
 		`<meta name="viewport" content="width=device-width,initial-scale=1">` +
 		`<meta name="theme-color" content="#6750a4">` + themeInit +
 		`<title>` + html.EscapeString(title) + ` · ThowiShell</title>` +
-		`<link rel="stylesheet" href="/assets/thowikit.css"><style>` + pageCSS + `</style></head><body>`
+		`<link rel="stylesheet" href="/assets/thowikit.css"><style>` + pageCSS + `</style></head>` + body
 }
 
 func brandHTML() string {
@@ -273,8 +287,8 @@ func renderLogin(w http.ResponseWriter, next, errMsg string) {
 
 func (a *app) terminalPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(pageHead("Terminal") + a.nav(r) +
-		`<main style="max-width:none"><div id="term"></div></main>` +
+	_, _ = w.Write([]byte(pageHeadClass("Terminal", "term-page") + a.nav(r) +
+		`<main><div id="term"></div></main></div>` +
 		`<link rel="stylesheet" href="/assets/xterm.css">` +
 		`<script src="/assets/xterm.js"></script><script src="/assets/addon-fit.js"></script><script src="/assets/terminal.js"></script>` +
 		`<script>window.__thowiTerm=ThowiTerminal.mount(document.getElementById('term'),{base:'/terminal',csrf:'` + a.csrfToken(r) + `'});if(window.__thowiPaintTheme)window.__thowiPaintTheme();</script>` +

@@ -314,6 +314,27 @@ mide la salida a internet de la instancia contra Cloudflare
 descarga y subida con un medidor circular; las pruebas van acotadas
 en tiempo y datos, una a la vez y cancelables.
 
+## Atajos
+
+La sección **Atajos** del panel (`/shortcuts`, en el sidebar) guarda
+comandos como tarjetas: nombre, comando (visible en la tarjeta antes
+de ejecutar), carpeta, icono, descripción y nota. El agente los crea
+y edita por MCP con `shortcut_create`, `shortcut_list`,
+`shortcut_update` y `shortcut_delete`; tú también los creas, editas
+y borras en el panel (botón + modal, confirmación Material al
+borrar). Cada tarjeta tiene dos formas de ejecutarse:
+
+- **Consola**: abre la terminal web lanzando el comando en una
+  sesión efímera atada al atajo (no persiste en SQLite ni se
+  divide). Al cerrar esa pestaña se detiene el comando y su árbol;
+  también muere si pasa 15 minutos sin cliente o al reiniciar
+  ThowiShell.
+- **Segundo plano**: lo arranca como proceso en segundo plano, con
+  logs y detención en **Procesos**.
+
+Solo el admin autenticado en el panel y las conexiones MCP
+autorizadas pueden crear o ejecutar atajos, igual que el resto.
+
 ## Enlaces de descarga
 
 `download_create` genera un enlace público para un archivo de hasta

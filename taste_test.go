@@ -97,8 +97,8 @@ func TestTasteForget(t *testing.T) {
 
 func TestTasteDescripcionesObligacion(t *testing.T) {
 	defs := toolDefs()
-	if len(defs) != 33 {
-		t.Fatalf("esperaba 33 herramientas, hay %d", len(defs))
+	if len(defs) != 38 {
+		t.Fatalf("esperaba 38 herramientas, hay %d", len(defs))
 	}
 	byName := map[string]string{}
 	for _, d := range defs {

@@ -95,6 +95,7 @@ func (a *app) nav(r *http.Request) string {
 	items := []navItem{
 		{Href: "/", Icon: iconGauge, Label: "Dashboard"},
 		{Href: "/terminal", Icon: iconTerm, Label: "Terminal"},
+		{Href: "/shortcuts", Icon: iconShortcut, Label: "Atajos"},
 		{Href: "/tokens", Icon: iconKey, Label: "Tokens"},
 		{Href: "/connections", Icon: iconConn, Label: "Conexiones"},
 		{Href: "/tunnels", Icon: iconGlobe, Label: "Tuneles"},

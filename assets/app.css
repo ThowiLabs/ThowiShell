@@ -350,3 +350,14 @@ body.login-page{background:radial-gradient(900px 520px at 50% -10%,var(--primary
 .guardian-alert strong{display:block;font-size:15px}
 .guardian-alert span{font-size:13px}
 .guardian-alert.critico{background:var(--danger-bg);color:var(--danger)}
+
+/* Atajos: tarjetas con comando visible antes de ejecutar. */
+.shortcuts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+.shortcut{margin-bottom:0;display:flex;flex-direction:column;gap:10px}
+.shortcut-head{display:flex;align-items:center;gap:14px}
+.shortcut-head strong{font-size:17px;overflow-wrap:anywhere}
+.shortcut p{margin:0}
+.shortcut p svg{width:16px;height:16px;vertical-align:-3px}
+.shortcut-command{margin:0;background:var(--surface-container);border:1px solid var(--outline-variant);border-radius:var(--radius-sm);padding:12px 14px;white-space:pre-wrap;word-break:break-all;font-size:13px}
+.shortcut-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
+.shortcut-actions form{display:contents}

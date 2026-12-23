@@ -175,6 +175,14 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "download_revoke", "description": "Revoca un enlace de descarga por id; deja de funcionar al instante.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
+		{"name": "shortcut_create", "description": "Crea un atajo en el panel Atajos: tarjeta con nombre, comando visible, cwd opcional, icono (rayo, terminal, play, globo, llave, proceso, descarga, carpeta), descripcion y nota. Yahir lo ejecuta desde el panel en consola efimera (al cerrarla se detiene el comando) o en segundo plano. Crea atajos para comandos que el usuario repita o te pida dejar a mano; el comando queda a la vista antes de ejecutarse.",
+			"inputSchema": obj(map[string]any{"name": str, "command": str, "cwd": str, "icon": str, "description": str, "note": str}, "name", "command")},
+		{"name": "shortcut_list", "description": "Lista los atajos del panel: id, nombre, comando, cwd, icono, descripcion y nota.",
+			"inputSchema": obj(map[string]any{})},
+		{"name": "shortcut_update", "description": "Edita un atajo por id; solo cambian los campos enviados (note vacio borra la nota).",
+			"inputSchema": obj(map[string]any{"id": num, "name": str, "command": str, "cwd": str, "icon": str, "description": str, "note": str}, "id")},
+		{"name": "shortcut_delete", "description": "Elimina un atajo por id. No ejecuta ni detiene nada.",
+			"inputSchema": obj(map[string]any{"id": num}, "id")},
 		{"name": "taste_get", "description": "Preferencias del usuario (taste): global de ThowiShell + .thowishell/taste.md del proyecto, combinadas (el proyecto gana en conflicto), mas referencias a AGENTS.md/DESIGN.md si existen." + tasteObligation,
 			"inputSchema": obj(map[string]any{"project": str})},
 		{"name": "taste_learn", "description": "Guarda una preferencia del usuario cuando te corrija el estilo o te diga como le gusta trabajar. scope=project (defecto, requiere project, va a .thowishell/taste.md) o scope=global (aplica a todo). No duplica si ya existe una parecida.",
@@ -325,6 +333,14 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		return text(a.toolDownloadCreate(raw))
 	case "download_list":
 		return text(a.toolDownloadList())
+	case "shortcut_create":
+		return text(a.toolShortcutCreate(raw))
+	case "shortcut_list":
+		return text(a.toolShortcutList())
+	case "shortcut_update":
+		return text(a.toolShortcutUpdate(raw))
+	case "shortcut_delete":
+		return text(a.toolShortcutDelete(raw))
 	case "taste_get":
 		return text(a.toolTasteGet(raw))
 	case "taste_learn":

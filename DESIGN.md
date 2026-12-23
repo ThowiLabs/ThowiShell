@@ -399,6 +399,21 @@ claro y oscuro.
   (texto pequeño `on-surface-variant`, sin tarjeta ni botón).
 
 
+## Atajos
+
+- Página **Atajos** en el sidebar (tras Terminal): rejilla de
+  tarjetas (`.shortcuts-grid` / `.shortcut`) con icono en
+  `--primary-container`, nombre, descripción, comando visible en
+  bloque `--surface-container` antes de ejecutar, carpeta y nota.
+- Acciones: **Consola** (primario, icono terminal), **Segundo
+  plano** (ghost, icono play), editar (icono lápiz) y eliminar
+  (icono papelera, confirmación Material que nombra el atajo).
+  Crear/editar solo con botón + modal a todo el ancho; error reabre
+  el modal con los valores.
+- La consola del atajo es una sesión efímera: en Sesiones se marca
+  «efímera (atajo)», no se divide y al cerrar la pestaña muere el
+  comando.
+
 ## Secretos
 
 - Solicitud pendiente: tarjeta con nombre, descripción, nota y tipo;

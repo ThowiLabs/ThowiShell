@@ -69,9 +69,10 @@ import (
 var terminalJS []byte
 
 const (
-	termBufferBytes = 1 << 20 // replay/scrollback: ultimo 1 MiB
-	termMaxSessions = 16
-	termPingEvery   = 10 * time.Second
+	termBufferBytes    = 1 << 20 // replay/scrollback: ultimo 1 MiB
+	termMaxSessions    = 16
+	termEphemeralGrace = 15 * time.Minute // consola de atajo sin cliente
+	termPingEvery      = 10 * time.Second
 
 	termViva       = "viva"       // ayudante conectado, shell corriendo
 	termTerminada  = "terminada"  // la shell salio; queda el historial
@@ -90,6 +91,8 @@ type termSession struct {
 	ratio    float64 // fraccion del panel 0 (0.15..0.85)
 	estado   string
 	cwd      string
+	efimera  bool  // consola de atajo: no persiste; al cerrar muere el comando
+	atajoID  int64 // atajo que la lanzo (0 = ninguna)
 	cols     int
 	rows     int
 
@@ -489,6 +492,16 @@ func (m *termManager) ensureLive(s *termSession, cols, rows int) error {
 // shell: es lo que pasa al reiniciar ThowiShell. Al volver, load()
 // se reengancha a los mismos ayudantes.
 func (m *termManager) shutdown() {
+	// Las efimeras (consolas de atajo) mueren con el principal: no
+	// se reenganchan tras reiniciar. Las persistentes se sueltan.
+	for _, s := range m.list() {
+		s.mu.Lock()
+		efimera := s.efimera
+		s.mu.Unlock()
+		if efimera {
+			m.killSession(s)
+		}
+	}
 	m.mu.Lock()
 	m.closed = true
 	m.mu.Unlock()
@@ -577,6 +590,17 @@ func (m *termManager) nombreUnicoPara(nombre, excluir string) string {
 
 // create abre una pestana nueva con su shell y la persiste.
 func (m *termManager) create(nombre string, cols, rows int) (*termSession, error) {
+	return m.createOpts(nombre, "", cols, rows, false, 0)
+}
+
+// createEphemeral abre la consola de un atajo: sesion efimera en el
+// cwd del atajo, sin fila en SQLite. Cerrar la pestana (o que pase
+// la gracia sin cliente, o reiniciar ThowiShell) mata su arbol.
+func (m *termManager) createEphemeral(nombre, cwd string, atajoID int64) (*termSession, error) {
+	return m.createOpts(nombre, cwd, 100, 30, true, atajoID)
+}
+
+func (m *termManager) createOpts(nombre, cwd string, cols, rows int, efimera bool, atajoID int64) (*termSession, error) {
 	m.mu.Lock()
 	if len(m.all) >= termMaxSessions {
 		m.mu.Unlock()
@@ -596,8 +620,12 @@ func (m *termManager) create(nombre string, cols, rows int) (*termSession, error
 	nombre = m.nombreUnicoPara(nombre, "")
 	now := time.Now()
 	id := hex.EncodeToString(raw)
+	if cwd == "" {
+		cwd = m.home
+	}
 	s := &termSession{id: id, grupo: id, ratio: 0.5, nombre: nombre, orden: orden,
-		estado: termViva, cwd: m.home, cols: cols, rows: rows,
+		estado: termViva, cwd: cwd, cols: cols, rows: rows,
+		efimera: efimera, atajoID: atajoID,
 		subs: map[chan termChunk]struct{}{}, done: make(chan struct{}),
 		created: now, lastClient: now, lastActivity: now,
 		inputSeq: map[string]int64{}, dirty: true}
@@ -612,6 +640,19 @@ func (m *termManager) create(nombre string, cols, rows int) (*termSession, error
 	}
 	m.persist(s)
 	return s, nil
+}
+
+// sendInput escribe en la shell de la sesion (lanzar el comando de
+// un atajo en su consola efimera).
+func (m *termManager) sendInput(s *termSession, texto string) error {
+	s.mu.Lock()
+	link := s.link
+	s.lastActivity = time.Now()
+	s.mu.Unlock()
+	if link == nil {
+		return fmt.Errorf("sesion sin shell")
+	}
+	return link.send('I', []byte(texto))
 }
 
 // killSession mata el ayudante/shell, borra la fila y sus archivos.
@@ -665,6 +706,12 @@ func (m *termManager) persist(s *termSession) {
 		return
 	}
 	s.mu.Lock()
+	efimera := s.efimera
+	s.mu.Unlock()
+	if efimera {
+		return // consola de atajo: no sobrevive a un reinicio
+	}
+	s.mu.Lock()
 	s.dirty = false
 	args := []any{s.id, s.nombre, s.orden, s.cwd, s.estado, s.created.Unix(),
 		s.lastActivity.Unix(), s.lastClient.Unix(), append([]byte{}, s.buffer...),
@@ -697,6 +744,11 @@ func (m *termManager) housekeep() {
 			dirty, link := s.dirty, s.link
 			expired := m.ttl > 0 && len(s.subs) == 0 &&
 				now.Sub(s.lastClient) > m.ttl && now.Sub(s.lastActivity) > m.ttl
+			// Efimera sin cliente pasada la gracia: se cierra sola
+			// y su comando se detiene (cerrar el navegador cuenta).
+			if s.efimera && len(s.subs) == 0 && now.Sub(s.lastClient) > termEphemeralGrace {
+				expired = true
+			}
 			s.mu.Unlock()
 			if expired {
 				m.killSession(s)
@@ -736,6 +788,8 @@ type termInfo struct {
 	Panel           int     `json:"panel"`
 	Division        string  `json:"division"`
 	Ratio           float64 `json:"ratio"`
+	Efimera         bool    `json:"efimera,omitempty"`
+	Atajo           int64   `json:"atajo,omitempty"`
 }
 
 func (s *termSession) info() termInfo {
@@ -749,7 +803,8 @@ func (s *termSession) info() termInfo {
 		Conectada: len(s.subs) > 0, Proceso: proceso, Ocupado: s.ocupado,
 		PID: s.shellPID, CWD: s.cwd, Creada: s.created.Unix(),
 		UltimaActividad: s.lastActivity.Unix(), Cols: s.cols, Rows: s.rows,
-		Grupo: s.grupo, Panel: s.panel, Division: s.division, Ratio: s.ratio}
+		Grupo: s.grupo, Panel: s.panel, Division: s.division, Ratio: s.ratio,
+		Efimera: s.efimera, Atajo: s.atajoID}
 }
 
 func writeTermJSON(w http.ResponseWriter, status int, v any) {
@@ -1131,6 +1186,14 @@ func (m *termManager) dividir(w http.ResponseWriter, r *http.Request) {
 		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "direccion invalida"})
 		return
 	}
+	s.mu.Lock()
+	efimera := s.efimera
+	s.mu.Unlock()
+	if efimera {
+		writeTermJSON(w, http.StatusConflict,
+			map[string]string{"error": "una consola de atajo es efimera y no se divide"})
+		return
+	}
 	var hermano *termSession
 	for _, o := range m.list() {
 		if o.grupo == s.grupo && o.id != s.id {
@@ -1159,7 +1222,7 @@ func (m *termManager) dividir(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		otra.mu.Lock()
-		elegible := otra.id != s.id && otra.grupo == otra.id && otra.division == ""
+		elegible := otra.id != s.id && otra.grupo == otra.id && otra.division == "" && !otra.efimera
 		otra.mu.Unlock()
 		if !elegible {
 			writeTermJSON(w, http.StatusConflict, map[string]string{"error": "esa sesion no puede ser el segundo panel"})

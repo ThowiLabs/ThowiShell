@@ -259,6 +259,7 @@
               '<span class="term-sesion-datos"><strong>' + esc(info.nombre) + '</strong>' +
               '<small>' + esc(estadoTexto(info)) +
               (info.proceso ? ' · ' + esc(info.proceso) : '') +
+              (info.efimera ? ' · efímera (atajo)' : '') +
               ' · desde ' + esc(new Date(info.creada * 1000).toLocaleString()) +
               ' · actividad ' + esc(haceCuanto(info.ultima_actividad)) + '</small></span>' +
               '<button class="icon-btn" type="button" data-abrir title="Abrir" aria-label="Abrir">' +
@@ -1292,7 +1293,11 @@
       lista.forEach(function (info) { aseguraPanel(info); });
       var guardada = null;
       try { guardada = localStorage.getItem('thowishell-term-activa'); } catch (e) {}
-      var inicial = tabs.find(function (t) { return t.id === guardada; }) || tabs[0];
+      /* Consola de atajo: /terminal?sesion=<id> abre esa pestana. */
+      var pedida = null;
+      try { pedida = new URLSearchParams(location.search).get('sesion'); } catch (e) {}
+      var inicial = tabs.find(function (t) { return t.id === pedida; }) ||
+        tabs.find(function (t) { return t.id === guardada; }) || tabs[0];
       activar(inicial);
       todasSesiones().forEach(start);
     }).catch(function () { nuevaTab(); });

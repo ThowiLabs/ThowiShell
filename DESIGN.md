@@ -454,6 +454,10 @@ claro y oscuro.
   eliminar con confirmacion Material que nombra la preferencia.
 - Nota visible de que el taste de proyecto vive en
   `.thowishell/taste.md` y gana en conflicto. Sin textos largos.
+- Buscador por palabras clave en la pagina Taste (filtra el
+  global, con conteo y «Ver todas») y `query` en `taste_get`
+  MCP: todas las palabras deben coincidir, sin acentos ni
+  mayusculas; devuelve solo coincidencias con `total`.
 
 ## Speedtest
 

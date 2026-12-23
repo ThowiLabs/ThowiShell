@@ -122,3 +122,57 @@ func TestTasteParseoManual(t *testing.T) {
 		t.Fatalf("parseo: %+v", prefs)
 	}
 }
+
+func TestTasteGetBusqueda(t *testing.T) {
+	a, _ := testApp(t)
+	for _, txt := range []string{
+		"Scrollbar global del sidebar, invisible en reposo",
+		"Commits en español",
+		"Botones de copiar con palomita temporal",
+	} {
+		if _, _, err := a.tasteLearnGlobal(txt, "panel"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proj := t.TempDir()
+	if _, _, err := tasteLearnProject(proj, "Sidebar redimensionable arrastrando el borde", "x"); err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string) (combined []tastePref, total int, out string) {
+		raw, _ := json.Marshal(map[string]any{"project": proj, "query": query})
+		o, isErr := a.toolTasteGet(raw)
+		if isErr {
+			t.Fatal(o)
+		}
+		var got struct {
+			Combined []tastePref `json:"combined"`
+			Total    int         `json:"total"`
+		}
+		if err := json.Unmarshal([]byte(o), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Combined, got.Total, o
+	}
+	// Una palabra: global + proyecto, proyecto primero.
+	combined, total, _ := get("sidebar")
+	if total != 2 || len(combined) != 2 || combined[0].Scope != "project" {
+		t.Fatalf("sidebar: total=%d combined=%+v", total, combined)
+	}
+	// Sin acentos ni mayusculas.
+	if combined, total, _ = get("ESPANOL"); total != 1 || !strings.Contains(combined[0].Text, "español") {
+		t.Fatalf("espanol: total=%d %+v", total, combined)
+	}
+	// Varias palabras: todas deben coincidir.
+	if _, total, _ = get("sidebar invisible"); total != 1 {
+		t.Fatalf("sidebar invisible: total=%d", total)
+	}
+	if _, total, _ = get("sidebar palomita"); total != 0 {
+		t.Fatalf("sin coincidencias: total=%d", total)
+	}
+	// Sin query: todo, como antes.
+	raw, _ := json.Marshal(map[string]any{"project": proj})
+	out, isErr := a.toolTasteGet(raw)
+	if isErr || !strings.Contains(out, "palomita") || !strings.Contains(out, "redimensionable") {
+		t.Fatalf("sin query debe devolver todo: %s", out)
+	}
+}

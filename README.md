@@ -261,7 +261,7 @@ Taste guarda como te gusta trabajar para que los agentes lo apliquen sin que se 
 - **Global**: en ThowiShell (panel **Taste**), aplica a todo proyecto.
 - **Proyecto**: en `.thowishell/taste.md` dentro del proyecto, markdown editable a mano y versionable. Si borras el proyecto se va con el; un proyecto nuevo empieza limpio salvo el global. El proyecto gana en conflicto.
 
-Herramientas MCP: `taste_get` (global+proyecto combinados, con referencias a `AGENTS.md`/`DESIGN.md` si existen), `taste_learn` (guarda una preferencia cuando corrijas al agente, sin duplicar parecidas) y `taste_forget`. La obligacion de consultar el taste antes de la primera edicion va en la descripcion de `write`/`edit`/`apply_patch`/`shell`, que los clientes leen siempre; no se inyecta en cada llamada.
+Herramientas MCP: `taste_get` (global+proyecto combinados, con referencias a `AGENTS.md`/`DESIGN.md` si existen; con `query` busca por palabras clave —todas deben coincidir, sin acentos ni mayusculas— y devuelve solo coincidencias con `total`, para no leer todo el taste), `taste_learn` (guarda una preferencia cuando corrijas al agente, sin duplicar parecidas) y `taste_forget`. La obligacion de consultar el taste antes de la primera edicion va en la descripcion de `write`/`edit`/`apply_patch`/`shell`, que los clientes leen siempre; no se inyecta en cada llamada.
 
 ## Procesos en segundo plano y dashboard
 

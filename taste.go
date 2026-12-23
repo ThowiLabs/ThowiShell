@@ -71,6 +71,32 @@ func normalizeTaste(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// searchTaste filtra por palabras clave: sin acentos ni
+// mayusculas (normalizeTaste) y con varias palabras todas deben
+// coincidir como subcadena del texto. Conserva el orden recibido
+// (proyecto antes que global en el combinado).
+func searchTaste(prefs []tastePref, query string) []tastePref {
+	words := strings.Fields(normalizeTaste(query))
+	if len(words) == 0 {
+		return prefs
+	}
+	out := []tastePref{}
+	for _, p := range prefs {
+		hay := normalizeTaste(p.Text)
+		ok := true
+		for _, w := range words {
+			if !strings.Contains(hay, w) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func cleanTasteText(s string) (string, error) {
 	s = strings.Join(strings.Fields(s), " ")
 	if s == "" {
@@ -274,6 +300,7 @@ func tasteReferences(project string) []map[string]any {
 
 type tasteArgs struct {
 	Project    string `json:"project"`
+	Query      string `json:"query"`
 	Preference string `json:"preference"`
 	Scope      string `json:"scope"`
 	ID         int64  `json:"id"`
@@ -303,14 +330,29 @@ func (a *app) toolTasteGet(raw json.RawMessage) (string, bool) {
 		project = []tastePref{}
 	}
 	combined := append(append([]tastePref{}, project...), global...)
-	out, _ := json.Marshal(map[string]any{
+	result := map[string]any{
 		"project":       projectPath,
 		"global":        global,
 		"project_taste": project,
 		"combined":      combined,
 		"references":    refs,
 		"nota":          "Aplica estas preferencias; el taste del proyecto gana sobre el global en conflicto. Si el usuario corrige tu estilo, guardalo con taste_learn.",
-	})
+	}
+	if q := strings.TrimSpace(args.Query); q != "" {
+		// Busqueda: solo coincidencias, sin referencias, para no
+		// leer todo el taste cuando solo se busca algo concreto.
+		global = searchTaste(global, q)
+		project = searchTaste(project, q)
+		combined = searchTaste(combined, q)
+		result["global"] = global
+		result["project_taste"] = project
+		result["combined"] = combined
+		result["references"] = []map[string]any{}
+		result["query"] = q
+		result["total"] = len(combined)
+		result["nota"] = "Coincidencias de la busqueda en el taste (todas las palabras deben coincidir, sin acentos ni mayusculas); el proyecto gana en conflicto. Sin query, taste_get devuelve todo."
+	}
+	out, _ := json.Marshal(result)
 	return string(out), false
 }
 
@@ -424,6 +466,8 @@ func (a *app) tastePage(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) renderTaste(w http.ResponseWriter, r *http.Request, errMsg string, ok bool) {
 	prefs := a.tasteGlobal()
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	shown := searchTaste(prefs, query)
 	editID, _ := strconv.ParseInt(r.URL.Query().Get("edit"), 10, 64)
 	var editing *tastePref
 	for i := range prefs {
@@ -443,10 +487,17 @@ func (a *app) renderTaste(w http.ResponseWriter, r *http.Request, errMsg string,
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
 	b.WriteString(`<div class="card"><h2>Global</h2>` +
-		`<p class="muted">Preferencias que los agentes aplican en todo proyecto. El taste de cada proyecto vive en <code>.thowishell/taste.md</code> dentro del proyecto y gana en conflicto.</p>`)
-	if len(prefs) > 0 {
+		`<p class="muted">Preferencias que los agentes aplican en todo proyecto. El taste de cada proyecto vive en <code>.thowishell/taste.md</code> dentro del proyecto y gana en conflicto.</p>` +
+		`<form class="search-form" method="get" action="/taste" role="search">` +
+		`<input type="search" name="q" value="` + html.EscapeString(query) + `" placeholder="Buscar por palabras clave" aria-label="Buscar en el taste global">` +
+		`<button class="btn" type="submit">Buscar</button></form>`)
+	if query != "" {
+		b.WriteString(`<p class="muted">` + strconv.Itoa(len(shown)) + ` de ` + strconv.Itoa(len(prefs)) +
+			` preferencias coinciden con «` + html.EscapeString(query) + `». <a href="/taste">Ver todas</a></p>`)
+	}
+	if len(shown) > 0 {
 		b.WriteString(`<table><tr><th>Preferencia</th><th>Fecha</th><th>Origen</th><th></th></tr>`)
-		for _, p := range prefs {
+		for _, p := range shown {
 			b.WriteString(`<tr><td>` + html.EscapeString(p.Text) + `</td><td>` + html.EscapeString(p.Date) +
 				`</td><td>` + html.EscapeString(p.Source) + `</td><td style="text-align:right;white-space:nowrap">` +
 				`<a class="btn ghost" href="/taste?edit=` + strconv.FormatInt(p.ID, 10) + `" title="Editar">Editar</a> ` +
@@ -455,6 +506,8 @@ func (a *app) renderTaste(w http.ResponseWriter, r *http.Request, errMsg string,
 					"Eliminar", iconTrash, "danger") + `</td></tr>`)
 		}
 		b.WriteString(`</table>`)
+	} else if query != "" {
+		b.WriteString(`<p class="muted">Ninguna preferencia coincide con la busqueda.</p>`)
 	} else {
 		b.WriteString(`<p class="muted">Sin preferencias globales todavia.</p>`)
 	}

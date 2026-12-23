@@ -161,7 +161,8 @@ func run(args []string) error {
 	home, _ := os.UserHomeDir()
 	a := &app{cfg: cfg, store: st, limit: newRateLimiter()}
 	a.tunnels = newTunnelManager(st)
-	a.tunnels.relaunch() // los tuneles activos se relanzan solos
+	a.cleanupExpiredFill() // enlaces vencidos: fuera token y tunel propio
+	a.tunnels.relaunch()   // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
 	a.term = terminal.HTTP{
 		Manager: terminal.New(terminal.Config{Shell: "/bin/bash", Cwd: home, MaxSessions: 8, IdleTimeout: 30 * time.Minute}),
@@ -180,6 +181,12 @@ func run(args []string) error {
 		defer cancel()
 		_ = srv.Shutdown(shut)
 	}()
+	go func() { // limpieza de enlaces de secreto vencidos y temporales
+		for range time.Tick(time.Minute) {
+			a.cleanupExpiredFill()
+			a.purgeExpiredSecrets()
+		}
+	}()
 	log.Printf("ThowiShell en http://0.0.0.0:%d (datos en %s)", cfg.Port, cfg.DataDir)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
@@ -197,10 +204,12 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /tokens", a.requireAuth(a.tokensPage))
 	mux.HandleFunc("POST /tokens", a.requireAuth(a.createToken))
 	mux.HandleFunc("POST /tokens/{id}/revoke", a.requireAuth(a.revokeToken))
+	mux.HandleFunc("GET /secrets/fill/{token}", a.fillSecretPage)
+	mux.HandleFunc("POST /secrets/fill/{token}", a.fillSecretSubmit)
 	mux.HandleFunc("GET /secrets", a.requireAuth(a.secretsPage))
 	mux.HandleFunc("POST /secrets", a.requireAuth(a.createSecretHandler))
-	mux.HandleFunc("POST /secrets/{id}/save", a.requireAuth(a.saveSecretHandler))
-	mux.HandleFunc("POST /secrets/{id}/delete", a.requireAuth(a.deleteSecretHandler))
+	mux.HandleFunc("POST /secrets/save/{id}", a.requireAuth(a.saveSecretHandler))
+	mux.HandleFunc("POST /secrets/delete/{id}", a.requireAuth(a.deleteSecretHandler))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
 	mux.HandleFunc("GET /tunnels", a.requireAuth(a.tunnelsPage))
 	mux.HandleFunc("POST /tunnels", a.requireAuth(a.createTunnel))

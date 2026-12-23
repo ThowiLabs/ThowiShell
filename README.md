@@ -56,10 +56,17 @@ Herramientas: `exec`, `read_file`, `write_file`, `list_dir`,
 ## Secretos
 
 El agente puede pedir un dato sensible (token de HF, GitHub...) con
-`secret_request` sin verlo nunca: crea una solicitud pendiente y tú
-pegas el valor en la pestaña **Secretos** del panel (`/secrets`),
-donde puedes editar el nombre de la variable antes de guardar.
-También puedes crear secretos directo desde el panel.
+`secret_request` sin verlo nunca: la herramienta devuelve una URL de
+llenado con token temporal de un solo uso (30 minutos, sin iniciar
+sesión) y tú pegas el valor ahí, donde puedes editar el nombre de la
+variable antes de guardar. Si `APP_URL` está configurada la URL usa
+esa base; si no, se crea un túnel Gradio temporal al puerto local que
+se detiene solo al guardar o al expirar el enlace (un túnel ya activo
+al mismo puerto se reutiliza y no se detiene). La pestaña **Secretos**
+del panel (`/secrets`) sigue para ver, gestionar y crear directo.
+Un permanente llenado por URL sin sesión queda cifrado con la
+`APP_KEY` y se re-cifra con tu contraseña en el primer login; hasta
+entonces no se puede usar.
 
 - **Temporal**: expira en máximo 24 h y se borra solo. Cifrado
   AES-256-GCM con clave derivada de la `APP_KEY`.

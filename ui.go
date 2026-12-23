@@ -24,6 +24,8 @@ label{display:block;font-size:13px;color:#a1a1a6;margin:0 0 6px}
 input,select{width:100%;padding:11px 12px;border-radius:10px;border:1px solid #2e2e33;background:#1d1d20;color:#f5f5f7;font-size:15px;margin-bottom:14px}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;width:auto;white-space:nowrap;line-height:1.2;background:#0071e3;color:#fff;border:0;border-radius:10px;padding:11px 18px;font-size:15px;cursor:pointer}
 .btn svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+h2{display:flex;align-items:center;gap:8px}
+h2 svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .btn.ghost{background:#1d1d20;color:#f5f5f7}
 .btn.danger{background:#3a1414;color:#ff6961}
 .err{background:#3a1414;color:#ff6961;border-radius:10px;padding:11px 14px;margin-bottom:14px}

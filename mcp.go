@@ -128,7 +128,7 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"url": str, "max_bytes": num}, "url")},
 		{"name": "system_info", "description": "Hostname, SO/arquitectura, CPU, RAM, disco raiz y uptime.",
 			"inputSchema": obj(map[string]any{})},
-		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: crea una solicitud pendiente y el usuario pega el valor en el panel /secrets, donde puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado con su contrasena y se desbloquea al iniciar sesion. Despues usa el secreto con exec y env_secrets, nunca lo imprimas.",
+		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: devuelve una URL de llenado con token temporal de un solo uso (30 min, sin login; con APP_URL usa esa base y si no crea un tunel Gradio temporal que se detiene al guardar o expirar). Dale esa URL al usuario: ahi pega el valor y puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado y se desbloquea al iniciar sesion en el panel. Despues usa el secreto con exec y env_secrets, nunca lo imprimas.",
 			"inputSchema": obj(map[string]any{"name": str, "description": str, "kind": str, "ttl_hours": num}, "name")},
 		{"name": "secret_list", "description": "Lista secretos y solicitudes pendientes: solo metadatos (nombre, tipo, estado, expiracion), nunca valores.",
 			"inputSchema": obj(map[string]any{})},

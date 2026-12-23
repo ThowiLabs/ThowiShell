@@ -20,7 +20,9 @@ import (
 )
 
 // Secretos: el agente pide un dato sensible con secret_request y nunca
-// ve el valor; Yahir lo pega en el panel /secrets. Se guarda cifrado
+// ve el valor; secret_request devuelve una URL de llenado con token
+// temporal de un solo uso (30 min, sin login) y Yahir pega el valor
+// ahi. El panel /secrets logueado sigue para gestionar. Se guarda cifrado
 // AES-256-GCM en SQLite y solo se inyecta como variable de entorno en
 // exec (env_secrets), sin pasar por el comando ni por la respuesta.
 //
@@ -64,6 +66,7 @@ func (a *app) unlockSecrets(pass string) {
 	a.secretsMu.Lock()
 	a.permKey = key
 	a.secretsMu.Unlock()
+	a.rewrapPermanentes()
 }
 
 func (a *app) secretKey(kind string) ([]byte, error) {
@@ -81,6 +84,65 @@ func (a *app) secretKey(kind string) ([]byte, error) {
 	}
 	sum := sha256.Sum256(append([]byte("thowishell-secreto-temporal:"), appKey...))
 	return sum[:], nil
+}
+
+// wrapKey cifra permanentes llenados por URL cuando aun no hay login:
+// quedan protegidos en reposo con la APP_KEY y se re-cifran con la
+// clave de la contrasena en el primer login (unlockSecrets). Hasta
+// entonces no se pueden usar (secretValue pide iniciar sesion).
+func (a *app) wrapKey() ([]byte, error) {
+	appKey, err := a.store.appKey()
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(append([]byte("thowishell-secreto-permanente-pendiente:"), appKey...))
+	return sum[:], nil
+}
+
+func (a *app) permKeyOrNil() []byte {
+	a.secretsMu.Lock()
+	defer a.secretsMu.Unlock()
+	return a.permKey
+}
+
+// rewrapPermanentes pasa los permanentes envueltos a la clave de la
+// contrasena tras un login correcto.
+func (a *app) rewrapPermanentes() {
+	key := a.permKeyOrNil()
+	if len(key) == 0 {
+		return
+	}
+	wrap, err := a.wrapKey()
+	if err != nil {
+		return
+	}
+	rows, err := a.store.db.Query(`SELECT id,ciphertext,nonce FROM secrets WHERE kind='permanente' AND wrapped=1 AND status='guardado'`)
+	if err != nil {
+		return
+	}
+	type item struct {
+		id        int64
+		ct, nonce string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.ct, &it.nonce); err == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	for _, it := range items {
+		plain, err := decryptSecret(wrap, it.ct, it.nonce)
+		if err != nil {
+			continue
+		}
+		ct, nonce, err := encryptSecret(key, plain)
+		if err != nil {
+			continue
+		}
+		_, _ = a.store.db.Exec(`UPDATE secrets SET ciphertext=?,nonce=?,wrapped=0 WHERE id=?`, ct, nonce, it.id)
+	}
 }
 
 func encryptSecret(key []byte, value string) (ciphertext, nonce string, err error) {
@@ -173,6 +235,12 @@ func (a *app) createSecretRequest(name, description, kind string, ttlHours int) 
 // saveSecret cifra y guarda el valor. Con id>0 completa una solicitud
 // pendiente (el nombre puede venir editado); con id=0 crea directo.
 func (a *app) saveSecret(id int64, name, kind, description, value string) error {
+	return a.saveSecretMode(id, name, kind, description, value, false)
+}
+
+// allowWrap: llenado por URL sin login; un permanente se cifra con la
+// clave envolvente y se re-cifra al primer login.
+func (a *app) saveSecretMode(id int64, name, kind, description, value string, allowWrap bool) error {
 	a.purgeExpiredSecrets()
 	if !validSecretName(name) {
 		return fmt.Errorf("nombre invalido: usa letras, numeros y _ sin empezar por numero")
@@ -183,7 +251,12 @@ func (a *app) saveSecret(id int64, name, kind, description, value string) error 
 	if value == "" {
 		return fmt.Errorf("el valor es obligatorio")
 	}
+	wrapped := 0
 	key, err := a.secretKey(kind)
+	if err != nil && allowWrap && kind == "permanente" {
+		key, err = a.wrapKey()
+		wrapped = 1
+	}
 	if err != nil {
 		return err
 	}
@@ -202,25 +275,29 @@ func (a *app) saveSecret(id int64, name, kind, description, value string) error 
 		}
 	}
 	if id > 0 {
-		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,ciphertext=?,nonce=?,status='guardado',expires=? WHERE id=?`,
-			name, kind, description, ct, nonce, expires, id)
+		var fillTunnel int64
+		_ = a.store.db.QueryRow(`SELECT fill_tunnel_id FROM secrets WHERE id=?`, id).Scan(&fillTunnel)
+		res, err := a.store.db.Exec(`UPDATE secrets SET name=?,kind=?,description=?,ciphertext=?,nonce=?,status='guardado',expires=?,wrapped=?,fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`,
+			name, kind, description, ct, nonce, expires, wrapped, id)
 		if err != nil {
 			return fmt.Errorf("no se pudo guardar (nombre en uso?)")
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("la solicitud ya no existe")
 		}
+		a.scheduleTunnelRemove(fillTunnel) // el tunel propio ya cumplio
 		return nil
 	}
-	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created)
-		VALUES(?,?,?,?,?,'guardado',?,?)
+	_, err = a.store.db.Exec(`INSERT INTO secrets(name,kind,description,ciphertext,nonce,status,expires,created,wrapped)
+		VALUES(?,?,?,?,?,'guardado',?,?,?)
 		ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,description=excluded.description,
-		ciphertext=excluded.ciphertext,nonce=excluded.nonce,status='guardado',expires=excluded.expires`,
-		name, kind, description, ct, nonce, expires, time.Now().Unix())
+		ciphertext=excluded.ciphertext,nonce=excluded.nonce,status='guardado',expires=excluded.expires,wrapped=excluded.wrapped`,
+		name, kind, description, ct, nonce, expires, time.Now().Unix(), wrapped)
 	return err
 }
 
 func (a *app) listSecrets() []secretRow {
+	a.cleanupExpiredFill()
 	a.purgeExpiredSecrets()
 	rows, err := a.store.db.Query(`SELECT id,name,kind,description,status,expires,created FROM secrets ORDER BY status DESC, id`)
 	if err != nil {
@@ -238,11 +315,16 @@ func (a *app) listSecrets() []secretRow {
 }
 
 func (a *app) deleteSecret(name string) bool {
+	var fillTunnel int64
+	_ = a.store.db.QueryRow(`SELECT fill_tunnel_id FROM secrets WHERE name=?`, name).Scan(&fillTunnel)
 	res, err := a.store.db.Exec(`DELETE FROM secrets WHERE name=?`, name)
 	if err != nil {
 		return false
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		a.scheduleTunnelRemove(fillTunnel)
+	}
 	return n > 0
 }
 
@@ -253,8 +335,9 @@ func (a *app) secretValue(name string) (string, error) {
 	}
 	var kind, status, ct, nonce string
 	var expires int64
-	err := a.store.db.QueryRow(`SELECT kind,status,ciphertext,nonce,expires FROM secrets WHERE name=?`, name).
-		Scan(&kind, &status, &ct, &nonce, &expires)
+	var wrapped int
+	err := a.store.db.QueryRow(`SELECT kind,status,ciphertext,nonce,expires,wrapped FROM secrets WHERE name=?`, name).
+		Scan(&kind, &status, &ct, &nonce, &expires, &wrapped)
 	if err == sql.ErrNoRows {
 		return "", fmt.Errorf("secreto %s no existe; pidelo con secret_request", name)
 	}
@@ -262,11 +345,18 @@ func (a *app) secretValue(name string) (string, error) {
 		return "", err
 	}
 	if status != "guardado" {
-		return "", fmt.Errorf("secreto %s pendiente: el usuario aun no lo guarda en el panel /secrets", name)
+		return "", fmt.Errorf("secreto %s pendiente: el usuario aun no lo guarda desde la URL de llenado", name)
 	}
 	if kind == "temporal" && expires > 0 && expires <= time.Now().Unix() {
 		a.deleteSecret(name)
 		return "", fmt.Errorf("secreto temporal %s expirado; pidelo de nuevo con secret_request", name)
+	}
+	if kind == "permanente" && wrapped == 1 {
+		if len(a.permKeyOrNil()) == 0 {
+			return "", fmt.Errorf("secreto permanente bloqueado: inicia sesión en el panel para desbloquear")
+		}
+		a.rewrapPermanentes()
+		return a.secretValue(name)
 	}
 	key, err := a.secretKey(kind)
 	if err != nil {
@@ -314,7 +404,7 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 			b.WriteString(`<p class="muted">` + html.EscapeString(s.Description) + `</p>`)
 		}
 		b.WriteString(`<p class="muted">Tipo: ` + html.EscapeString(s.Kind) + exp + `</p>` +
-			`<form method="post" action="/secrets/` + strconv.FormatInt(s.ID, 10) + `/save">` + csrf +
+			`<form method="post" action="/secrets/save/` + strconv.FormatInt(s.ID, 10) + `">` + csrf +
 			`<input type="hidden" name="kind" value="` + html.EscapeString(s.Kind) + `">` +
 			`<input type="hidden" name="description" value="` + html.EscapeString(s.Description) + `">` +
 			`<label>Nombre de variable</label><input name="name" value="` + html.EscapeString(s.Name) + `" required>` +
@@ -342,7 +432,7 @@ func (a *app) renderSecrets(w http.ResponseWriter, r *http.Request, errMsg, okMs
 			}
 			b.WriteString(`<tr><td><code>` + html.EscapeString(s.Name) + `</code></td><td>` + html.EscapeString(s.Kind) +
 				`</td><td>` + html.EscapeString(s.Status) + `</td><td>` + exp + `</td>` +
-				`<td style="text-align:right"><form method="post" action="/secrets/` + strconv.FormatInt(s.ID, 10) + `/delete" style="margin:0">` + csrf +
+				`<td style="text-align:right"><form method="post" action="/secrets/delete/` + strconv.FormatInt(s.ID, 10) + `" style="margin:0">` + csrf +
 				`<button class="btn danger" type="submit" title="Eliminar">` + iconTrash + `</button></form></td></tr>`)
 		}
 		b.WriteString(`</table></div>`)
@@ -379,6 +469,161 @@ func (a *app) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {
 
 // --- MCP ---
 
+// --- Llenado por URL con token temporal (sin login) ---
+
+const fillTokenTTL = 30 * time.Minute
+
+// issueFillToken genera el token de un solo uso; en BD solo va su hash.
+func (a *app) issueFillToken(id int64) (string, int64, error) {
+	token := randToken(32)
+	expires := time.Now().Add(fillTokenTTL).Unix()
+	_, err := a.store.db.Exec(`UPDATE secrets SET fill_token_hash=?,fill_expires=? WHERE id=? AND status='pendiente'`,
+		hashToken(token), expires, id)
+	return token, expires, err
+}
+
+// scheduleTunnelRemove detiene y borra un tunel creado para una
+// solicitud. Con retardo: la respuesta puede venir por ese mismo tunel.
+func (a *app) scheduleTunnelRemove(id int64) {
+	if id <= 0 {
+		return
+	}
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		a.tm().remove(id)
+	}()
+}
+
+// cleanupExpiredFill invalida enlaces vencidos y detiene su tunel propio.
+func (a *app) cleanupExpiredFill() {
+	rows, err := a.store.db.Query(`SELECT id,fill_tunnel_id FROM secrets
+		WHERE status='pendiente' AND fill_token_hash<>'' AND fill_expires>0 AND fill_expires<=?`,
+		time.Now().Unix())
+	if err != nil {
+		return
+	}
+	type item struct{ id, tunnel int64 }
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.tunnel); err == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	for _, it := range items {
+		_, _ = a.store.db.Exec(`UPDATE secrets SET fill_token_hash='',fill_expires=0,fill_tunnel_id=0 WHERE id=?`, it.id)
+		a.scheduleTunnelRemove(it.tunnel)
+	}
+}
+
+// secretByFillToken resuelve el token sin filtrar nada si no vale.
+func (a *app) secretByFillToken(token string) (secretRow, int64, bool) {
+	if token == "" {
+		return secretRow{}, 0, false
+	}
+	var row secretRow
+	var fillExpires int64
+	err := a.store.db.QueryRow(`SELECT id,name,kind,description,status,expires,created,fill_expires
+		FROM secrets WHERE fill_token_hash=?`, hashToken(token)).
+		Scan(&row.ID, &row.Name, &row.Kind, &row.Description, &row.Status, &row.Expires, &row.Created, &fillExpires)
+	if err != nil || row.Status != "pendiente" || fillExpires <= time.Now().Unix() {
+		a.cleanupExpiredFill()
+		return secretRow{}, 0, false
+	}
+	return row, fillExpires, true
+}
+
+// fillSecret guarda el valor desde la URL: un solo uso, el token se
+// invalida en el mismo UPDATE de saveSecretMode.
+func (a *app) fillSecret(token, name, value string) (secretRow, error) {
+	row, _, ok := a.secretByFillToken(token)
+	if !ok {
+		return secretRow{}, fmt.Errorf("enlace no valido o expirado")
+	}
+	if err := a.saveSecretMode(row.ID, name, row.Kind, row.Description, value, true); err != nil {
+		return secretRow{}, err
+	}
+	row.Name = name
+	row.Status = "guardado"
+	return row, nil
+}
+
+// fillBaseURL decide la base de la URL de llenado: APP_URL si esta
+// configurada; si no, un tunel Gradio al puerto local (reutiliza uno
+// activo al mismo puerto sin apropiarselo, o crea uno propio que se
+// detendra al guardar/expirar).
+func (a *app) fillBaseURL(secretID int64) (string, error) {
+	if a.cfg.AppURL != "" {
+		return a.cfg.AppURL, nil
+	}
+	for _, t := range a.tm().list() {
+		if t.Port == a.cfg.Port && t.Status == "activo" && t.URL != "" {
+			return strings.TrimSuffix(t.URL, "/"), nil
+		}
+	}
+	t, err := a.tm().create(fmt.Sprintf("secreto-%d", secretID), a.cfg.Port)
+	if err != nil {
+		return "", fmt.Errorf("no se pudo crear el tunel temporal: %v", err)
+	}
+	_, _ = a.store.db.Exec(`UPDATE secrets SET fill_tunnel_id=? WHERE id=?`, t.ID, secretID)
+	return strings.TrimSuffix(t.URL, "/"), nil
+}
+
+func fillPage(w http.ResponseWriter, status int, body string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(pageHead("Secreto") +
+		`<main class="login"><h1>ThowiShell</h1><div class="card">` + body +
+		`</div></main></body></html>`))
+}
+
+func (a *app) fillSecretPage(w http.ResponseWriter, r *http.Request) {
+	a.renderFill(w, r, "")
+}
+
+func (a *app) renderFill(w http.ResponseWriter, r *http.Request, errMsg string) {
+	token := r.PathValue("token")
+	row, fillExpires, ok := a.secretByFillToken(token)
+	if !ok {
+		fillPage(w, http.StatusGone, `<h2>`+iconLock+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
+		return
+	}
+	var b strings.Builder
+	b.WriteString(`<h2>` + iconLock + ` Guardar secreto</h2>`)
+	if errMsg != "" {
+		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
+	}
+	if row.Description != "" {
+		b.WriteString(`<p class="muted">` + html.EscapeString(row.Description) + `</p>`)
+	}
+	exp := "sin expiracion"
+	if row.Expires > 0 {
+		exp = "expira " + time.Unix(row.Expires, 0).Format("2006-01-02 15:04")
+	}
+	b.WriteString(`<p class="muted">Tipo: ` + html.EscapeString(row.Kind) + ` · ` + exp +
+		` · enlace valido hasta ` + time.Unix(fillExpires, 0).Format("15:04") + `</p>` +
+		`<form method="post" action="/secrets/fill/` + html.EscapeString(token) + `">` +
+		`<label>Nombre de variable</label><input name="name" value="` + html.EscapeString(row.Name) + `" required>` +
+		`<label>Valor</label><input name="value" type="password" autocomplete="off" required autofocus>` +
+		`<button class="btn" type="submit" style="width:100%;justify-content:center">` + iconKey + `Guardar</button></form>`)
+	fillPage(w, http.StatusOK, b.String())
+}
+
+func (a *app) fillSecretSubmit(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	if _, _, ok := a.secretByFillToken(token); !ok {
+		fillPage(w, http.StatusGone, `<h2>`+iconLock+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
+		return
+	}
+	if _, err := a.fillSecret(token, strings.TrimSpace(r.FormValue("name")), r.FormValue("value")); err != nil {
+		a.renderFill(w, r, err.Error())
+		return
+	}
+	fillPage(w, http.StatusOK, `<h2>`+iconLock+` Guardado</h2><p class="muted">El secreto quedo guardado cifrado. Ya puedes cerrar esta pagina.</p>`)
+}
+
 func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 	var args struct {
 		Name        string `json:"name"`
@@ -396,10 +641,22 @@ func (a *app) toolSecretRequest(raw json.RawMessage) (string, bool) {
 	if err != nil {
 		return err.Error(), true
 	}
+	token, fillExpires, err := a.issueFillToken(row.ID)
+	if err != nil {
+		return err.Error(), true
+	}
+	base, err := a.fillBaseURL(row.ID)
+	if err != nil {
+		return err.Error() + " (la solicitud quedo pendiente en el panel /secrets)", true
+	}
+	url := base + "/secrets/fill/" + token
 	out, _ := json.Marshal(map[string]any{
 		"id": row.ID, "name": row.Name, "kind": row.Kind,
-		"url_path": "/secrets", "estado": "pendiente", "expires": row.Expires,
-		"mensaje": "Pide al usuario que abra el panel de ThowiShell en /secrets, pegue el valor y guarde. No veras el valor; usalo con exec y env_secrets:[\"" + row.Name + "\"].",
+		"url": url, "estado": "pendiente", "expires": row.Expires,
+		"fill_expires": fillExpires,
+		"mensaje": "Dale esta URL al usuario para que pegue el valor sin iniciar sesion; " +
+			"expira en 30 minutos y es de un solo uso. No veras el valor; " +
+			"usalo despues con exec y env_secrets:[\"" + row.Name + "\"].",
 	})
 	return string(out), false
 }

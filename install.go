@@ -85,6 +85,7 @@ func parseInstallArgs(args []string) (installOptions, error) {
 	user := fs.String("user", "", "usuario admin (USER en el .env)")
 	pass := fs.String("pass", "", "contrasena del admin (PASS en el .env)")
 	port := fs.Int("port", 0, "puerto HTTP (PORT en el .env)")
+	host := fs.String("host", "", "interfaz de escucha (HOST en el .env)")
 	appURL := fs.String("app-url", "", "URL publica fija (APP_URL en el .env)")
 	shell := fs.String("shell", "", "shell a usar (SHELL_CMD en el .env)")
 	trust := fs.String("trust-proxy", "", "proxies confiables (TRUST_PROXY en el .env)")
@@ -114,6 +115,12 @@ func parseInstallArgs(args []string) (installOptions, error) {
 			return o, fmt.Errorf("puerto invalido: %d", *port)
 		}
 		named = append(named, struct{ k, v string }{"PORT", strconv.Itoa(*port)})
+	}
+	if *host != "" {
+		if err := validateBindHost(*host); err != nil {
+			return o, err
+		}
+		named = append(named, struct{ k, v string }{"HOST", *host})
 	}
 	if *appURL != "" {
 		named = append(named, struct{ k, v string }{"APP_URL", strings.TrimSuffix(*appURL, "/")})

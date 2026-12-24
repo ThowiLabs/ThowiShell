@@ -81,8 +81,10 @@ func (p *conptyProc) finish() {
 
 func (p *conptyProc) Kill() error {
 	// Arbol completo: la shell puede tener hijos (programas en la
-	// terminal). taskkill es la via estandar sin job objects.
-	cmd := exec.Command("taskkill", "/PID", strconv.Itoa(int(p.pid)), "/T", "/F")
+	// terminal). taskkill /T mata por arbol ppid; residuo TS-23:
+	// un hijo que rompa el arbol (breakaway/reparentado) antes del
+	// kill puede sobrevivir sin job object asignado al arrancar.
+	cmd := exec.Command(system32Path("taskkill.exe"), "/PID", strconv.Itoa(int(p.pid)), "/T", "/F")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Run(); err != nil {
 		return windows.TerminateProcess(p.proc, 1)
@@ -217,7 +219,7 @@ func killProcessTree(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}
-	kill := exec.Command("taskkill", "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
+	kill := exec.Command(system32Path("taskkill.exe"), "/PID", strconv.Itoa(cmd.Process.Pid), "/T", "/F")
 	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := kill.Run(); err != nil {
 		return cmd.Process.Kill()

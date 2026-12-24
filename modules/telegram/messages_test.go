@@ -37,8 +37,11 @@ func TestHistorialEntranteYSaliente(t *testing.T) {
 	m, _, _ := moduloDePrueba(t)
 	ctx := context.Background()
 
-	// Entrante normal, /pair enmascarado y documento con file_id.
+	// Antes de emparejar, un desconocido no entra en el historial.
 	m.handleUpdate(ctx, updateTexto(1, 10, "hola bot"))
+	if n := m.totalMensajes(); n != 0 {
+		t.Fatalf("desconocido en historial: %d mensajes", n)
+	}
 	code, err := m.newPairCodeValue()
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +51,8 @@ func TestHistorialEntranteYSaliente(t *testing.T) {
 	doc.Message.Caption = "mi nota"
 	doc.Message.Document = &tgArchivo{FileID: "file-in-1", FileName: "nota.pdf"}
 	m.handleUpdate(ctx, doc)
-	// Repetido del polling: no duplica.
+	// Ya emparejado, su texto si entra; repetido no duplica.
+	m.handleUpdate(ctx, updateTexto(1, 10, "hola bot"))
 	m.handleUpdate(ctx, updateTexto(1, 10, "hola bot"))
 
 	// Salientes por las herramientas (ya emparejado por el /pair).

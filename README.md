@@ -155,6 +155,7 @@ Precedencia de configuración: argumentos > entorno > `.env` > defecto.
 |---|---|---|
 | `USER` / `PASS` | — | Crean o actualizan el admin al arrancar (Argon2id en SQLite). Obligatorias la primera vez. |
 | `PORT` | `8080` | Puerto HTTP. |
+| `HOST` | — (todas) | Interfaz de escucha. Vacío escucha en todas (LAN). Tras un proxy inverso pon `HOST=127.0.0.1` para que el HTTP claro no sea alcanzable saltando el proxy. |
 | `APP_URL` | — | URL pública fija, opcional. Si se define, fija el issuer OAuth y valida el Host. Si no, se deriva de cada petición (proxies y dominios no fijos). |
 | `DATA_DIR` | `data` junto al binario | SQLite embebido y datos. Sin configuración de base de datos. |
 | `TERMINAL_TTL_DAYS` | `7` | Días que una sesión de terminal vive sin cliente ni actividad antes de expirar y limpiarse. `0` = nunca expira. |
@@ -168,9 +169,9 @@ la base de datos: una copia de la BD sola no basta para descifrarlos.
 El directorio de datos se fuerza a `0700` y la BD a `0600` (en Windows,
 ACL restringida).
 
-Argumentos equivalentes: `-user`, `-pass`, `-port`, `-app-url`,
-`-data-dir`, `-env` (ruta del `.env`, defecto `.env`), `-shell` y
-`-terminal-ttl-days`.
+Argumentos equivalentes: `-user`, `-pass`, `-port`, `-host`,
+`-app-url`, `-data-dir`, `-env` (ruta del `.env`, defecto `.env`),
+`-shell` y `-terminal-ttl-days`.
 El `.env` se busca primero en la carpeta actual y si no junto al
 binario; los datos viven por defecto en `data` junto al binario.
 
@@ -243,7 +244,21 @@ que reenvía (cloudflared lo hace con `CF-Connecting-IP`; en
 Caddy/nginx revisa que no dejen pasar las que mande el cliente), o el
 cliente podrá inyectarlas a través del proxy.
 
-También se puede pasar como argumento: `-trust-proxy auto`.
+También se puede pasar como argumento: `-trust-proxy auto`. La
+misma detección de IP (`TRUST_PROXY`) vale para los límites por IP
+de los módulos (p. ej. la URL de consulta de Telegram).
+
+**HTTP claro y cookie `Secure`**: ThowiShell sirve HTTP sin TLS
+propio. Por defecto escucha en todas las interfaces para que la
+LAN llegue, y en ese modo quien esté en la red puede leer el
+login, la cookie de sesión y los Bearer en tránsito: es el precio
+de usarlo en LAN sin proxy, y el arranque lo avisa en el log. La
+cookie lleva `Secure` solo cuando el origen público es https
+(`APP_URL=https://...`, TLS directo o `X-Forwarded-Proto: https`
+de un proxy confiable según `TRUST_PROXY`); en HTTP claro no puede
+llevarlo o el navegador no la enviaría. La forma segura de
+exponerlo: proxy inverso con TLS delante, `HOST=127.0.0.1` para
+cerrar el puerto claro a la LAN y `APP_URL=https://tu-dominio`.
 
 ## Conectar un agente MCP
 
@@ -406,8 +421,12 @@ con `telegram_send` y `telegram_send_file` (hasta 50 MiB).
    secreto cifrado `TELEGRAM_BOT_TOKEN`, nunca se muestra; tambien
    vale pedirlo con `secret_request`).
 3. Genera el **codigo de emparejamiento** y manda `/pair CODIGO`
-   (6 digitos, vale 10 minutos) a tu bot desde el chat que quieras
-   emparejar. Ese chat queda guardado como destino.
+   (6 digitos, vale 10 minutos y 5 intentos; al fallar no responde
+   y al quinto fallo el codigo se invalida) a tu bot desde el chat
+   que quieras emparejar. Ese chat queda guardado como destino.
+   Solo ese chat entra en el historial y provoca respuestas:
+   cualquier otro remitente se ignora en silencio (ni historial ni
+   respuesta), incluido `/start` sin emparejar.
 4. Desde ahi el agente envia a ese chat. En la misma pagina ves el
    estado, desemparejas o borras el token.
 
@@ -417,7 +436,7 @@ necesita webhook ni abrir puertos.
 
 #### Historial y URL de consulta
 
-Todo lo que entra (lo que escribes al bot) y todo lo que sale
+Todo lo que entra del chat emparejado (lo que escribes al bot) y todo lo que sale
 (`telegram_send`, `telegram_send_file` y las respuestas automaticas
 del bot) queda guardado en la tabla `telegram_messages`. El codigo
 de `/pair` se guarda enmascarado (`/pair ******`), nunca en claro.
@@ -431,6 +450,11 @@ lo del panel si lo tocaste). Para borrarlo todo de golpe: boton
 **Vaciar historial** en la misma tarjeta (con confirmacion) o la
 herramienta MCP **`telegram_messages_clear`**.
 
+Desemparejar o borrar el token del bot revoca en el acto la URL
+de consulta, los enlaces temporales de archivo y cualquier codigo
+de emparejamiento pendiente (borrar el token tambien desempareja);
+el historial guardado no se borra.
+
 **Multimedia sin almacenar**: de fotos, documentos, audios, videos
 y notas de voz solo se guardan `file_id` y metadatos (nombre,
 tamano, mime), nunca el archivo: ThowiShell es intermediario. Para
@@ -440,8 +464,11 @@ del mensaje en el historial (o el `file_id` suelto) y recibe un
 archivo a Telegram en ese momento (`getFile` + descarga) y lo
 transmite tal cual, sin guardarlo en disco ni en BD (en BD solo va
 el hash del token del enlace). Tambien vale descargar con el token
-de consulta: `GET /modules/telegram/file?token=...&id=<id>` (o
-`file_id=<file_id>`), mismo token y limite por IP que la consulta.
+de consulta por id de mensaje, con el token en la URL o en
+`Authorization: Bearer`, mismo token y limite por IP que la
+consulta. Alcance acotado: solo multimedia que conste en el
+historial; un `file_id` suelto fuera del historial no se descarga
+con ese token.
 Limite de la Bot API para descargar: **20 MiB por archivo**.
 
 La URL de consulta, con un token largo para leer ese historial sin
@@ -455,6 +482,15 @@ el panel.
 
 - La URL se muestra **una sola vez**, en un modal con boton de
   copiar. En la base de datos solo queda el hash SHA-256 del token.
+- El token **caduca a los 30 dias** por defecto
+  (`TELEGRAM_QUERY_TTL_DAYS` cambia el defecto; por MCP,
+  `ttl_days` al generar, con `0` = sin caducidad solo si se pide
+  expresamente). El panel muestra la fecha de caducidad y avisa si
+  ya caduco; regenera antes para renovar el hook. Los tokens de
+  antes de esta version reciben 30 dias desde la actualizacion,
+  sin romper el hook. Tambien vale en cabecera
+  `Authorization: Bearer <token>` sin ponerlo en la URL (preferible:
+  no queda en logs ni en el historial del navegador).
 - **Regenerar** invalida la anterior en el acto y muestra una nueva;
   **Revocar** la apaga. Ambas piden confirmacion.
 - La base de la URL es `APP_URL` si esta configurada; si no, un
@@ -462,7 +498,8 @@ el panel.
   el host desde el que lo abriste (solo vale desde tu red); por MCP,
   si no hay base, se crea un tunel propio reutilizable.
 - Quien tenga la URL puede leer el historial conservado y bajar
-  su multimedia: tratala como una contrasena.
+  su multimedia hasta que caduque o la revoques: tratala como una
+  contrasena.
 
 El endpoint es `GET /modules/telegram/messages?token=...` (tambien
 acepta el token en `Authorization: Bearer ...`). Sin token valido
@@ -581,7 +618,10 @@ el panel y en la página de llenado. Nunca pongas el valor en la nota.
 
 El agente usa un secreto con `shell` y `env_secrets: ["HF_TOKEN"]`:
 se inyecta como variable de entorno del comando, sin pasar por el
-comando ni por la respuesta. `secret_list` solo devuelve metadatos.
+comando ni por la respuesta. Si el comando imprime su entorno, los
+valores de `env_secrets` (y de `sudo_secret`) se redactan de la
+salida de `shell` y de los logs de `process_start` antes de
+devolverlos. `secret_list` solo devuelve metadatos.
 
 ### Claude / Muse
 
@@ -721,6 +761,19 @@ puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
   obligatorio, refresh tokens con rotación.
 - El entorno del shell y de `exec` es una lista blanca: nunca hereda
   secretos del proceso.
+- Ayudante de terminal con semaforo de conexiones sin autenticar
+  y trama de autenticacion pequena; flujos SSE con tope por sesion
+  y global. Matar una sesion/proceso captura el arbol completo
+  (descendientes, sesion y grupos) antes de senalar, asi un hijo
+  con `setsid` no escapa del grupo; la entrada de terminal va por
+  cola asincrona, asi una entrada bloqueada no impide matar la
+  sesion. Residuo conocido: un demonio que hizo doble fork +
+  `setsid` y ya fue reparentado a init antes de matar puede
+  sobrevivir (cerrarlo exige cgroup delegado o job object, que no
+  siempre hay en contenedor/servicio).
+- CI con actions fijadas por SHA completo, sin credenciales
+  persistidas en checkout y permisos minimos por job
+  (`contents: read`; solo el job de release escribe).
 - Quien entra, manda: expón ThowiShell solo tras TLS y con una
   contraseña fuerte. Es acceso root a la máquina.
 

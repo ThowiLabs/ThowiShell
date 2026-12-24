@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,9 +22,20 @@ type coreFalso struct {
 	db     *sql.DB
 	secret string
 	base   string
+	ip     string // ClientIP forzada; vacio = IP de la conexion
 }
 
-func (c *coreFalso) DB() *sql.DB     { return c.db }
+func (c *coreFalso) DB() *sql.DB { return c.db }
+func (c *coreFalso) ClientIP(r *http.Request) string {
+	if c.ip != "" {
+		return c.ip
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
 func (c *coreFalso) DataDir() string { return "" }
 func (c *coreFalso) PublicBase(r *http.Request) string {
 	if c.base != "" {

@@ -247,11 +247,13 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 			return text("command es obligatorio", true)
 		}
 		env := baseEnv(false)
+		var secretValues []string
 		for _, name := range args.EnvSecrets {
 			value, err := a.secretValue(name)
 			if err != nil {
 				return text(err.Error(), true)
 			}
+			secretValues = append(secretValues, value)
 			env = mergeEnv(env, []string{name + "=" + value})
 		}
 		sudoPass := ""
@@ -276,12 +278,14 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		defer cancel()
 		spec := resolveShell(a.cfg.Shell)
 		out, code, err := runShellCommand(ctx, spec, args.Command, args.Cwd, env, args.EnvSecrets, args.Elevated, sudoPass)
-		outText := capOutput(string(out))
+		// env_secrets/sudo no vuelven en la salida aunque el
+		// comando imprima su entorno.
+		outText := capOutput(redactSecrets(string(out), append(secretValues, sudoPass)))
 		if ctx.Err() == context.DeadlineExceeded {
 			return text(outText+fmt.Sprintf("\n[timeout tras %ds]", timeout), true)
 		}
 		if err != nil {
-			return text(outText+"\n"+err.Error(), true)
+			return text(outText+"\n"+redactSecrets(err.Error(), append(secretValues, sudoPass)), true)
 		}
 		if code != 0 {
 			return text(outText+fmt.Sprintf("\n[exit %d]", code), false)

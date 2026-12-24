@@ -14,9 +14,12 @@ package telegram
 // otro. Limite de la Bot API para descargar: 20 MiB por archivo.
 //
 // Tambien vale descargar con el token de consulta del historial:
-// GET /modules/telegram/file?token=<consulta>&id=<id del mensaje>
-// (o file_id=<file_id>), mismo token y limite por IP que la
-// consulta JSON.
+// GET /modules/telegram/file?id=<id del mensaje> con el token en
+// la URL o en Authorization: Bearer, mismo token (con su
+// caducidad) y limite por IP que la consulta JSON. Alcance
+// acotado: solo multimedia que este en el historial; un file_id
+// suelto que no conste en el historial no se descarga con este
+// token (para eso esta el enlace temporal de telegram_download_file).
 
 import (
 	"context"
@@ -114,6 +117,21 @@ func (m *module) mensajePorID(id int64) (mensajeGuardado, bool) {
 	return msgs[0], true
 }
 
+// mensajePorFileID busca la fila mas reciente con ese file_id.
+func (m *module) mensajePorFileID(fileID string) (mensajeGuardado, bool) {
+	rows, err := m.core.DB().Query(`SELECT `+columnasMensaje+
+		` FROM telegram_messages WHERE file_id=? ORDER BY id DESC LIMIT 1`, fileID)
+	if err != nil {
+		return mensajeGuardado{}, false
+	}
+	defer rows.Close()
+	msgs, err := escanearMensajes(rows)
+	if err != nil || len(msgs) == 0 {
+		return mensajeGuardado{}, false
+	}
+	return msgs[0], true
+}
+
 // crearEnlaceArchivo guarda un enlace temporal (solo el hash del
 // token) y devuelve el token en claro, que solo sale esta vez.
 func (m *module) crearEnlaceArchivo(fileID, fileName, mimeType string) (string, int64, error) {
@@ -129,6 +147,11 @@ func (m *module) crearEnlaceArchivo(fileID, fileName, mimeType string) (string, 
 	_, err := m.core.DB().Exec(`INSERT INTO telegram_file_links
 		(token_hash,file_id,file_name,mime_type,expires,created) VALUES(?,?,?,?,?,?)`,
 		hex.EncodeToString(sum[:]), fileID, fileName, mimeType, expires, ahora.Unix())
+	if err == nil {
+		// Tope de enlaces vivos: los mas viejos salen.
+		_, _ = m.core.DB().Exec(`DELETE FROM telegram_file_links
+			WHERE token_hash NOT IN (SELECT token_hash FROM telegram_file_links ORDER BY created DESC, token_hash DESC LIMIT 100)`)
+	}
 	return token, expires, err
 }
 
@@ -214,7 +237,7 @@ func (m *module) toolDownloadFile(raw json.RawMessage) (string, bool) {
 // dtoken (enlace temporal de telegram_download_file) o con el token
 // de consulta + id/file_id. Transmite desde Telegram sin almacenar.
 func (m *module) archivoPublico(w http.ResponseWriter, r *http.Request) {
-	ip := ipCliente(r)
+	ip := m.ipCliente(r)
 	lim := m.limitador()
 	if espera, ok := lim.permitir(ip); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(espera.Seconds())+1))
@@ -243,7 +266,6 @@ func (m *module) archivoPublico(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		fileID = strings.TrimSpace(q.Get("file_id"))
 		if s := q.Get("id"); s != "" {
 			id, err := strconv.ParseInt(s, 10, 64)
 			if err != nil || id < 1 {
@@ -256,6 +278,17 @@ func (m *module) archivoPublico(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			fileID, fileName, mimeType = msg.FileID, msg.FileName, msg.MimeType
+		}
+		if fileID == "" {
+			if fid := strings.TrimSpace(q.Get("file_id")); fid != "" {
+				// Solo si consta en el historial (alcance del token).
+				if msg, ok := m.mensajePorFileID(fid); ok {
+					fileID, fileName, mimeType = msg.FileID, msg.FileName, msg.MimeType
+				} else {
+					http.NotFound(w, r)
+					return
+				}
+			}
 		}
 		if fileID == "" {
 			errorConsulta(w, "pasa id (mensaje del historial) o file_id")

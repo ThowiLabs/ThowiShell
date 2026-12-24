@@ -45,6 +45,7 @@ type config struct {
 	User                  string
 	Pass                  string
 	Port                  int
+	Host                  string // HOST: interfaz de escucha (vacio = todas, LAN; 127.0.0.1 tras proxy)
 	AppURL                string // opcional; vacio = derivar del request
 	DataDir               string
 	Shell                 string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
@@ -103,6 +104,7 @@ func loadConfig(args []string) (config, error) {
 	fUser := fs.String("user", "", "usuario admin (crea o actualiza al arrancar)")
 	fPass := fs.String("pass", "", "contrasena del admin")
 	fPort := fs.Int("port", 0, "puerto HTTP (defecto 8080)")
+	fHost := fs.String("host", "", "interfaz de escucha (defecto todas; 127.0.0.1 tras proxy)")
 	fAppURL := fs.String("app-url", "", "URL publica fija, opcional")
 	fData := fs.String("data-dir", "", "directorio de datos (defecto data junto al binario)")
 	fEnv := fs.String("env", ".env", "ruta del archivo .env")
@@ -157,6 +159,12 @@ func loadConfig(args []string) (config, error) {
 	}
 	if *fPort != 0 {
 		cfg.Port = *fPort
+	}
+	cfg.Host = strings.TrimSpace(pick(*fHost, "HOST"))
+	if cfg.Host != "" {
+		if err := validateBindHost(cfg.Host); err != nil {
+			return config{}, err
+		}
 	}
 	cfg.AppURL = strings.TrimSuffix(pick(*fAppURL, "APP_URL"), "/")
 	if cfg.AppURL != "" {
@@ -259,6 +267,34 @@ type app struct {
 	guardianAt    time.Time
 }
 
+// validateBindHost: HOST es una IP o un hostname de interfaz, sin
+// esquema ni puerto (el puerto va en PORT). Vacio = todas las
+// interfaces, que es lo que la LAN necesita por defecto (TS-28);
+// tras un proxy inverso se pone 127.0.0.1 para que el puerto HTTP
+// claro no sea alcanzable saltando el proxy.
+func validateBindHost(host string) error {
+	if strings.ContainsAny(host, " /\\\t\r\n") || strings.Contains(host, "://") {
+		return fmt.Errorf("HOST invalido: %q (IP o hostname sin puerto, ej. 127.0.0.1)", host)
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return nil
+	}
+	if strings.Contains(host, ":") {
+		return fmt.Errorf("HOST invalido: %q (sin puerto; el puerto va en PORT)", host)
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return fmt.Errorf("HOST invalido: %q", host)
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return fmt.Errorf("HOST invalido: %q", host)
+			}
+		}
+	}
+	return nil
+}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatalf("thowishell: %v", err)
@@ -330,7 +366,7 @@ func runCtx(ctx context.Context, args []string) error {
 	defer a.modules.shutdown()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
+	ln, err := net.Listen("tcp", net.JoinHostPort(strings.Trim(cfg.Host, "[]"), strconv.Itoa(cfg.Port)))
 	if err != nil {
 		return err
 	}
@@ -362,7 +398,14 @@ func runCtx(ctx context.Context, args []string) error {
 			a.reconcileOwnedTunnels() // tuneles de enlaces huerfanos
 		}
 	}()
-	log.Printf("ThowiShell %s en http://0.0.0.0:%d (datos en %s, shell %s)", displayVersion(), cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
+	escucha := cfg.Host
+	if escucha == "" {
+		escucha = "0.0.0.0"
+	}
+	log.Printf("ThowiShell %s en http://%s (datos en %s, shell %s)", displayVersion(), net.JoinHostPort(strings.Trim(escucha, "[]"), strconv.Itoa(cfg.Port)), cfg.DataDir, resolveShell(cfg.Shell).Path)
+	if cfg.Host == "" && !strings.HasPrefix(cfg.AppURL, "https://") {
+		log.Printf("aviso: HTTP claro en todas las interfaces (LAN): quien este en la red puede leer login/sesion; tras proxy usa HOST=127.0.0.1 y APP_URL=https://tu-dominio")
+	}
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -589,6 +632,12 @@ func (a *app) origin(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
+// secureCookie: Secure solo cuando el origen publico es https
+// (APP_URL https, TLS directo o X-Forwarded-Proto https de un
+// proxy confiable segun TRUST_PROXY). En LAN por HTTP claro la
+// cookie no puede llevar Secure o el navegador no la enviaria y
+// el panel dejaria de funcionar: ese riesgo se documenta y se
+// acota con HOST=127.0.0.1 tras proxy (TS-28).
 func (a *app) secureCookie(r *http.Request) bool {
 	return strings.HasPrefix(a.origin(r), "https://")
 }

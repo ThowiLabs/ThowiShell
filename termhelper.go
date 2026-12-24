@@ -39,7 +39,16 @@ import (
 	"time"
 )
 
-const termFrameMax = 4 << 20
+const (
+	termFrameMax = 4 << 20
+	// TS-22: antes de autenticar solo se acepta una trama pequena
+	// (el token) y un numero acotado de conexiones en vuelo: un
+	// usuario local no puede agotar memoria/FD del ayudante con
+	// conexiones sin autenticar que anuncian tramas enormes.
+	termAuthFrameMax    = 256
+	termMaxPreAuth      = 8
+	termInputQueueBytes = 4 << 20 // cola de entrada async (TS-23)
+)
 
 func writeTermFrame(w io.Writer, tipo byte, payload []byte) error {
 	var head [5]byte
@@ -56,12 +65,16 @@ func writeTermFrame(w io.Writer, tipo byte, payload []byte) error {
 }
 
 func readTermFrame(r io.Reader) (byte, []byte, error) {
+	return readTermFrameMax(r, termFrameMax)
+}
+
+func readTermFrameMax(r io.Reader, max uint32) (byte, []byte, error) {
 	var head [5]byte
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return 0, nil, err
 	}
 	n := binary.BigEndian.Uint32(head[1:])
-	if n > termFrameMax {
+	if n > max {
 		return 0, nil, fmt.Errorf("trama de terminal demasiado grande: %d", n)
 	}
 	payload := make([]byte, n)
@@ -114,6 +127,11 @@ type termHelper struct {
 	exited     bool
 	client     net.Conn
 	clientMu   sync.Mutex // serializa escrituras al cliente
+	preAuth    chan struct{}
+	inputQ     chan []byte
+	exitFn     func() // os.Exit en produccion; sustituible en pruebas
+	inputBytes int64
+	inputMu    sync.Mutex
 	lastClient time.Time
 	lastOutput time.Time
 	dirty      bool
@@ -164,7 +182,9 @@ func runTermHelper(args []string) error {
 		return err
 	}
 	h := &termHelper{proc: proc, shellPath: shell.Path, token: token, scrollPath: *fScroll,
-		cols: *fCols, rows: *fRows, lastClient: time.Now(), lastOutput: time.Now()}
+		cols: *fCols, rows: *fRows, lastClient: time.Now(), lastOutput: time.Now(),
+		preAuth: make(chan struct{}, termMaxPreAuth), inputQ: make(chan []byte, 128),
+		exitFn: func() { os.Exit(0) }}
 	if *fTTL > 0 {
 		h.ttl = time.Duration(*fTTL) * time.Hour
 	}
@@ -176,6 +196,7 @@ func runTermHelper(args []string) error {
 		}
 	}
 	go h.pump()
+	go h.inputPump()
 	go func() {
 		waitErr := proc.Wait()
 		proc.finish()
@@ -207,7 +228,57 @@ func runTermHelper(args []string) error {
 		if err != nil {
 			return err
 		}
-		go h.serve(conn)
+		// Semaforo pre-auth (TS-22): sin hueco se cierra en el acto,
+		// sin goroutine ni buffer. El hueco se libera al autenticar
+		// (o al fallar), no dura toda la conexion del principal.
+		select {
+		case h.preAuth <- struct{}{}:
+			go h.serve(conn)
+		default:
+			_ = conn.Close()
+		}
+	}
+}
+
+// inputPump escribe la entrada en el PTY desde una cola acotada
+// (TS-23): si el programa no lee su stdin, la escritura se bloquea
+// aqui y no en serve(), asi una trama 'K' posterior se procesa y
+// mata la sesion aunque la entrada este atascada. Si la cola se
+// llena se descarta entrada nueva (mejor perder teclas que no
+// poder matar la sesion ni agotar memoria).
+func (h *termHelper) inputPump() {
+	for payload := range h.inputQ {
+		_, _ = h.proc.Write(payload)
+		h.inputMu.Lock()
+		h.inputBytes -= int64(len(payload))
+		h.inputMu.Unlock()
+	}
+}
+
+func (h *termHelper) enqueueInput(payload []byte) {
+	// Trocear: una trama grande no debe monopolizar la cola.
+	for len(payload) > 0 {
+		n := len(payload)
+		if n > 64<<10 {
+			n = 64 << 10
+		}
+		chunk := append([]byte{}, payload[:n]...)
+		payload = payload[n:]
+		h.inputMu.Lock()
+		if h.inputBytes+int64(len(chunk)) > termInputQueueBytes {
+			h.inputMu.Unlock()
+			return
+		}
+		h.inputBytes += int64(len(chunk))
+		h.inputMu.Unlock()
+		select {
+		case h.inputQ <- chunk:
+		default:
+			h.inputMu.Lock()
+			h.inputBytes -= int64(len(chunk))
+			h.inputMu.Unlock()
+			return
+		}
 	}
 }
 
@@ -270,7 +341,15 @@ func (h *termHelper) status() helperStatus {
 func (h *termHelper) serve(conn net.Conn) {
 	defer conn.Close()
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	tipo, payload, err := readTermFrame(conn)
+	tipo, payload, err := readTermFrameMax(conn, termAuthFrameMax)
+	// El hueco pre-auth se libera aqui: autenticado o no, esta
+	// conexion ya no cuenta contra el semaforo (TS-22).
+	if h.preAuth != nil {
+		select {
+		case <-h.preAuth:
+		default:
+		}
+	}
 	if err != nil || tipo != 'A' ||
 		subtle.ConstantTimeCompare(payload, []byte(h.token)) != 1 {
 		return
@@ -333,11 +412,14 @@ func (h *termHelper) serve(conn net.Conn) {
 		h.mu.Unlock()
 		switch tipo {
 		case 'I':
-			_, _ = h.proc.Write(payload)
+			h.enqueueInput(payload)
 		case 'R':
 			if len(payload) == 4 {
 				cols := int(binary.BigEndian.Uint16(payload))
 				rows := int(binary.BigEndian.Uint16(payload[2:]))
+				if cols < 1 || cols > 1000 || rows < 1 || rows > 1000 {
+					continue
+				}
 				h.mu.Lock()
 				h.cols, h.rows = cols, rows
 				h.mu.Unlock()
@@ -350,9 +432,18 @@ func (h *termHelper) serve(conn net.Conn) {
 			_ = h.proc.Kill()
 			_ = h.proc.Close()
 			h.writeScroll()
-			os.Exit(0)
+			h.exit()
+			return
 		}
 	}
+}
+
+func (h *termHelper) exit() {
+	if h.exitFn != nil {
+		h.exitFn()
+		return
+	}
+	os.Exit(0)
 }
 
 // housekeep vuelca el scrollback sucio y expira la sesion si nadie
@@ -372,7 +463,8 @@ func (h *termHelper) housekeep() {
 		if expired {
 			_ = h.proc.Kill()
 			_ = h.proc.Close()
-			os.Exit(0)
+			h.exit()
+			return
 		}
 	}
 }

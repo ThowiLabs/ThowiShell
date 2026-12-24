@@ -182,7 +182,7 @@ func (a *app) loginBlocked(w http.ResponseWriter, r *http.Request, next string, 
 
 func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	a.store.deleteSession(a.sessionToken(r))
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: a.secureCookie(r)})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

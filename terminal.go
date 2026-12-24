@@ -72,6 +72,8 @@ var terminalJS []byte
 const (
 	termBufferBytes    = 1 << 20 // replay/scrollback: ultimo 1 MiB
 	termMaxSessions    = 16
+	termMaxSSESession  = 4                // flujos SSE por sesion (TS-22)
+	termMaxSSEGlobal   = 32               // flujos SSE en total (TS-22)
 	termEphemeralGrace = 15 * time.Minute // consola de atajo sin cliente
 	termPingEvery      = 10 * time.Second
 
@@ -114,6 +116,7 @@ type termSession struct {
 	lastActivity time.Time
 	dirty        bool // pendiente de volcar a SQLite
 	inputSeq     map[string]int64
+	sse          int // flujos SSE abiertos de esta sesion (TS-22)
 }
 
 type termChunk struct {
@@ -131,6 +134,7 @@ type termManager struct {
 
 	mu          sync.Mutex
 	all         map[string]*termSession
+	sseGlobal   int  // flujos SSE abiertos en total (TS-22)
 	closed      bool // principal apagandose: no tocar estados
 	bufferBytes int
 	// spawnFn es sustituible en pruebas.
@@ -896,6 +900,29 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 		writeTermJSON(w, http.StatusNotFound, map[string]string{"error": "sesion no encontrada"})
 		return
 	}
+	// Tope SSE (TS-22): cada flujo multiplica el replay (hasta
+	// 1 MiB en base64) y una goroutine; sin tope, una sesion
+	// autenticada podia agotar memoria abriendo flujos en bucle.
+	m.mu.Lock()
+	s.mu.Lock()
+	if s.sse >= termMaxSSESession || m.sseGlobal >= termMaxSSEGlobal {
+		s.mu.Unlock()
+		m.mu.Unlock()
+		writeTermJSON(w, http.StatusTooManyRequests, map[string]string{"error": "demasiados flujos de terminal abiertos"})
+		return
+	}
+	s.sse++
+	m.sseGlobal++
+	s.mu.Unlock()
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.sseGlobal--
+		m.mu.Unlock()
+		s.mu.Lock()
+		s.sse--
+		s.mu.Unlock()
+	}()
 	_ = m.ensureLive(s, 0, 0) // restaurada: shell nueva al abrir
 	desde := int64(-1)
 	if v := r.URL.Query().Get("desde"); v != "" {
@@ -1227,11 +1254,20 @@ func (m *termManager) input(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.lastClient = time.Now()
 	s.lastActivity = time.Now()
+	if len(body.Cliente) > 128 {
+		writeTermJSON(w, http.StatusBadRequest, map[string]string{"error": "cliente invalido"})
+		return
+	}
 	if body.Cliente != "" && body.Seq > 0 {
 		if body.Seq <= s.inputSeq[body.Cliente] {
 			s.mu.Unlock()
 			writeTermJSON(w, http.StatusOK, map[string]any{"ok": true, "duplicado": true})
 			return
+		}
+		if _, ok := s.inputSeq[body.Cliente]; !ok && len(s.inputSeq) >= 64 {
+			// Mapa acotado: clientes viejos se olvidan (un reenvio
+			// muy viejo podria duplicar teclas, no agotar memoria).
+			s.inputSeq = map[string]int64{}
 		}
 		s.inputSeq[body.Cliente] = body.Seq
 	}

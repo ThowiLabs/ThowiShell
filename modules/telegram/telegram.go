@@ -7,8 +7,9 @@
 // en la tabla telegram_state y es el destino de telegram_send y
 // telegram_send_file. Un hilo en segundo plano hace long polling de
 // getUpdates (sin webhook ni puertos): escucha el /pair y guarda
-// todo lo entrante en el historial telegram_messages, igual que lo
-// saliente. Ese historial se puede leer sin login con la URL de
+// solo lo entrante del chat emparejado en el historial
+// telegram_messages, igual que lo saliente; otros remitentes se
+// ignoran en silencio. Ese historial se puede leer sin login con la URL de
 // consulta con token, generable desde el panel o por MCP con
 // telegram_messages_url (ver messages.go).
 package telegram
@@ -17,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -24,7 +26,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -38,6 +39,7 @@ import (
 const (
 	secretName  = "TELEGRAM_BOT_TOKEN"
 	pairTTL     = 10 * time.Minute
+	pairMaxTry  = 5        // intentos de /pair por codigo antes de invalidarlo
 	maxFileSize = 50 << 20 // limite de la Bot API para bots
 	icon        = `<svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>`
 )
@@ -81,7 +83,8 @@ func (m *module) Start(ctx context.Context, core api.Core) error {
 	if err := m.crearTablaEnlacesArchivo(); err != nil {
 		return fmt.Errorf("tabla telegram_file_links: %w", err)
 	}
-	m.podarHistorial() // limpia historiales de antes de la retencion
+	m.migrarCaducidadConsulta() // token viejo: TTL desde ahora, sin romper el hook
+	m.podarHistorial()          // limpia historiales de antes de la retencion
 	go m.poll(ctx)
 	return nil
 }
@@ -130,10 +133,11 @@ func (m *module) Tools() []api.Tool {
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"path": str, "caption": str}, "required": []string{"path"}},
 			Call:        m.toolSendFile},
 		{Name: "telegram_messages_url",
-			Description: "Genera o regenera la URL de consulta del historial de Telegram y devuelve la URL completa con token (GET sin login, JSON con los ultimos 500 mensajes, parametros after=<cursor> y limit hasta 500; direction in/out y from_bot para ignorar lo que mando el bot). Usala para montar un hook que lea lo que el usuario escribe al bot y responda con telegram_send. Generar pisa la URL anterior: la vieja deja de valer en el acto. Con action=revoke la revoca sin generar otra. La URL es secreta: no la publiques ni la compartas fuera de tu hook. base opcional fuerza la base (ej. tu dominio); si no, usa APP_URL, un tunel activo o crea uno.",
+			Description: "Genera o regenera la URL de consulta del historial de Telegram y devuelve la URL completa con token (GET sin login, JSON con los ultimos 500 mensajes, parametros after=<cursor> y limit hasta 500; direction in/out y from_bot para ignorar lo que mando el bot). El token caduca a los 30 dias por defecto (ttl_days para cambiarlo, 0 = sin caducidad solo si se pide expresamente; TELEGRAM_QUERY_TTL_DAYS cambia el defecto) y tambien vale en cabecera Authorization: Bearer sin ponerlo en la URL. Usala para montar un hook que lea lo que el usuario escribe al bot y responda con telegram_send. Generar pisa la URL anterior: la vieja deja de valer en el acto. Con action=revoke la revoca sin generar otra. La URL es secreta: no la publiques ni la compartas fuera de tu hook. base opcional fuerza la base (ej. tu dominio); si no, usa APP_URL, un tunel activo o crea uno.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
-				"action": map[string]any{"type": "string", "enum": []string{"generate", "revoke"}},
-				"base":   str}},
+				"action":   map[string]any{"type": "string", "enum": []string{"generate", "revoke"}},
+				"base":     str,
+				"ttl_days": map[string]any{"type": "integer"}}},
 			Call: m.toolMessagesURL},
 		{Name: "telegram_messages_clear",
 			Description: "Vacia el historial de mensajes de Telegram guardado en ThowiShell y dice cuantos borro. El historial se poda solo segun la retencion (defecto ultimos 500, configurable en el panel Modulos > Telegram); usa esto solo si el usuario pide borrarlo todo o para empezar de cero. No toca el emparejamiento ni la URL de consulta.",
@@ -317,50 +321,58 @@ func (m *module) toolSendFile(raw json.RawMessage) (string, bool) {
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
 		return "path es obligatorio", true
 	}
+	if len([]rune(args.Caption)) > 1024 {
+		return "caption demasiado largo (max 1024 caracteres)", true
+	}
 	chatID, err := m.destino()
 	if err != nil {
 		return err.Error(), true
 	}
-	info, err := os.Stat(args.Path)
-	if err != nil {
-		return err.Error(), true
-	}
-	if info.IsDir() {
-		return "path es un directorio, no un archivo", true
-	}
-	if info.Size() > maxFileSize {
-		return fmt.Sprintf("archivo de %d bytes: la Bot API admite hasta 50 MiB; usa download_create", info.Size()), true
-	}
-	tok, _ := m.token()
-	f, err := os.Open(args.Path)
+	// Solo archivo regular con tope, abierto sin bloquear (un FIFO
+	// colgaria) y transmitido en streaming: nunca todo a RAM ni
+	// mas de 50 MiB aunque el archivo crezca tras el fstat.
+	f, info, err := openRegularFile(args.Path, maxFileSize)
 	if err != nil {
 		return err.Error(), true
 	}
 	defer f.Close()
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
-	if args.Caption != "" {
-		_ = mw.WriteField("caption", args.Caption)
-	}
-	part, err := mw.CreateFormFile("document", filepath.Base(args.Path))
-	if err != nil {
-		return err.Error(), true
-	}
-	if _, err := io.Copy(part, f); err != nil {
-		return err.Error(), true
-	}
-	_ = mw.Close()
+	_ = info
+	tok, _ := m.token()
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+		if args.Caption != "" {
+			_ = mw.WriteField("caption", args.Caption)
+		}
+		part, err := mw.CreateFormFile("document", filepath.Base(args.Path))
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		n, err := io.Copy(part, io.LimitReader(f, maxFileSize+1))
+		if err == nil && n > maxFileSize {
+			err = fmt.Errorf("archivo supera 50 MiB")
+		}
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		_ = mw.Close()
+		_ = pw.Close()
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		m.apiBase+"/bot"+tok+"/sendDocument", &buf)
+		m.apiBase+"/bot"+tok+"/sendDocument", pr)
 	if err != nil {
+		_ = pr.Close()
 		return errSinToken(err, tok).Error(), true
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	resp, err := m.client.Do(req)
 	if err != nil {
+		_ = pr.Close()
 		return "Telegram no responde: " + sinToken(err.Error(), tok), true
 	}
 	defer resp.Body.Close()
@@ -482,29 +494,46 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// handleUpdate procesa un mensaje: lo guarda en el historial (con
-// el codigo de /pair enmascarado) y /pair CODIGO empareja ese chat.
+// handleUpdate procesa un mensaje. Solo el chat emparejado entra
+// en el historial y provoca respuestas (TS-24): cualquier otro
+// remitente se ignora en silencio (ni historial, ni respuesta, ni
+// expulsa mensajes legitimos de la retencion). Unica excepcion:
+// /pair CODIGO mientras hay un codigo activo generado desde el
+// panel, con limite de intentos por codigo; el fallo no responde
+// (nada de spam de respuestas a desconocidos).
 func (m *module) handleUpdate(ctx context.Context, u update) {
 	if u.Message == nil {
 		return
 	}
-	m.registrarMensaje(mensajeEntrante(u))
 	text := strings.TrimSpace(u.Message.Text)
 	chat := u.Message.Chat
-	if text == "/start" {
-		_, _ = m.sendMessage(ctx, chat.ID,
-			"ThowiShell: genera el codigo en el panel Modulos > Telegram y mandame /pair CODIGO para emparejar este chat.")
+	if pairedID, _, paired := m.pairedChat(); paired && chat.ID == pairedID {
+		m.registrarMensaje(mensajeEntrante(u))
 		return
 	}
 	code, ok := strings.CutPrefix(text, "/pair ")
 	if !ok {
+		// Desconocido (incluido /start sin emparejar): silencio.
 		return
 	}
 	code = strings.TrimSpace(code)
 	want := m.get("pair_code")
 	expires, _ := strconv.ParseInt(m.get("pair_expires"), 10, 64)
-	if want == "" || code != want || time.Now().Unix() > expires {
-		_, _ = m.sendMessage(ctx, chat.ID, "Codigo invalido o vencido. Genera uno nuevo en el panel Modulos > Telegram.")
+	if want == "" || time.Now().Unix() > expires {
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(code), []byte(want)) != 1 {
+		intentos, _ := strconv.Atoi(m.get("pair_attempts"))
+		intentos++
+		if intentos >= pairMaxTry {
+			// Codigo quemado: hay que generar otro en el panel.
+			m.set("pair_code", "")
+			m.set("pair_expires", "0")
+			m.set("pair_attempts", "0")
+			m.core.Logf("telegram: codigo de emparejamiento invalidado tras %d intentos fallidos", intentos)
+		} else {
+			m.set("pair_attempts", strconv.Itoa(intentos))
+		}
 		return
 	}
 	name := nombreChat(chat)
@@ -512,8 +541,25 @@ func (m *module) handleUpdate(ctx context.Context, u update) {
 	m.set("chat_name", name)
 	m.set("pair_code", "")
 	m.set("pair_expires", "0")
+	m.set("pair_attempts", "0")
+	// El /pair bueno si queda en el historial, enmascarado.
+	m.registrarMensaje(mensajeEntrante(u))
 	m.core.Logf("telegram: chat emparejado %s (%d)", name, chat.ID)
 	_, _ = m.sendMessage(ctx, chat.ID, "Listo: este chat queda emparejado con ThowiShell. Aqui llegaran los mensajes del agente.")
+}
+
+// revocarAccesos apaga todo lo que daba acceso al historial o al
+// chat: token de consulta, enlaces temporales de archivo y codigo
+// de emparejamiento pendiente. Se llama al desemparejar y al
+// borrar el token del bot; el historial guardado no se borra.
+func (m *module) revocarAccesos() {
+	m.revocarTokenConsulta()
+	m.set("pair_code", "")
+	m.set("pair_expires", "0")
+	m.set("pair_attempts", "0")
+	if m.core != nil {
+		_, _ = m.core.DB().Exec(`DELETE FROM telegram_file_links`)
+	}
 }
 
 // newPairCodeValue genera el codigo de 6 digitos y lo guarda.
@@ -526,6 +572,7 @@ func (m *module) newPairCodeValue() (string, error) {
 	code := fmt.Sprintf("%06d", n)
 	m.set("pair_code", code)
 	m.set("pair_expires", strconv.FormatInt(time.Now().Add(pairTTL).Unix(), 10))
+	m.set("pair_attempts", "0")
 	return code, nil
 }
 
@@ -597,7 +644,7 @@ func (m *module) render(w http.ResponseWriter, r *http.Request, okMsg, errMsg, c
 		`<button class="btn" type="button" data-open-modal="modal-telegram-token">Guardar token</button>`)
 	if tokenErr == nil {
 		b.WriteString(m.core.ConfirmButton("/modules/telegram/token/delete",
-			"Borrar token", "Se borrara el token del bot y Telegram dejara de enviar hasta guardar otro.",
+			"Borrar token", "Se borrara el token del bot, se desemparejara el chat y se revocaran la URL de consulta y los enlaces de archivo.",
 			"Borrar token", `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/></svg>`, "danger"))
 	}
 	b.WriteString(`</div></div>`)
@@ -642,7 +689,7 @@ func (m *module) render(w http.ResponseWriter, r *http.Request, okMsg, errMsg, c
 	}
 	if paired {
 		b.WriteString(m.core.ConfirmButton("/modules/telegram/unpair",
-			"Desemparejar", "El agente ya no podra enviar a este chat hasta emparejar de nuevo.",
+			"Desemparejar", "El agente ya no podra enviar a este chat y se revocaran la URL de consulta y los enlaces de archivo.",
 			"Desemparejar", `<svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/><path d="M12 2v10"/></svg>`, "danger"))
 	}
 	b.WriteString(`</div></div>`)
@@ -687,7 +734,12 @@ func (m *module) deleteToken(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	m.botName = ""
 	m.mu.Unlock()
-	m.redirect(w, r, "Token borrado.", "")
+	// Sin token no queda acceso vivo: fuera emparejamiento, URL de
+	// consulta, enlaces de archivo y codigo pendiente.
+	m.set("chat_id", "")
+	m.set("chat_name", "")
+	m.revocarAccesos()
+	m.redirect(w, r, "Token borrado. Emparejamiento y URL de consulta revocados.", "")
 }
 
 func (m *module) newPairCode(w http.ResponseWriter, r *http.Request) {
@@ -705,5 +757,6 @@ func (m *module) newPairCode(w http.ResponseWriter, r *http.Request) {
 func (m *module) unpair(w http.ResponseWriter, r *http.Request) {
 	m.set("chat_id", "")
 	m.set("chat_name", "")
-	m.redirect(w, r, "Chat desemparejado.", "")
+	m.revocarAccesos()
+	m.redirect(w, r, "Chat desemparejado. URL de consulta y enlaces revocados.", "")
 }

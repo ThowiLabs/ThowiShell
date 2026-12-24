@@ -88,6 +88,11 @@ type Core interface {
 	DB() *sql.DB
 	// DataDir es la carpeta de datos de la instancia.
 	DataDir() string
+	// ClientIP devuelve la IP real del cliente segun TRUST_PROXY
+	// del nucleo (misma deteccion que el rate limit de login):
+	// las cabeceras de proxy solo se leen si la conexion directa
+	// viene de un proxy confiable.
+	ClientIP(r *http.Request) string
 	// PublicBase devuelve la base publica para armar URLs que se
 	// comparten fuera del panel: APP_URL si esta configurada; si no,
 	// un tunel activo al puerto de ThowiShell (sin crear ninguno ni

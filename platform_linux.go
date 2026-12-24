@@ -84,86 +84,17 @@ func (p *linuxPTY) Kill() error {
 	if p.cmd.Process == nil {
 		return nil
 	}
-	// Arbol completo, no solo el grupo de la shell: con control de
-	// trabajos cada comando corre en su propio grupo (tcsetpgrp) y
-	// matar -pid de la shell dejaba vivo el trabajo en primer plano
-	// (ej. llama-server de un atajo seguia ocupando su puerto).
-	// Se mata todo lo que comparta sesion con la shell (es lider de
-	// sesion, Setsid) mas sus descendientes por ppid, en varias
-	// pasadas por si algo se relanza al morir el padre.
+	// Arbol completo (descendientes por ppid + sesion + grupos,
+	// varias pasadas): con control de trabajos cada comando corre
+	// en su propio grupo y un setsid escapaba del grupo de la
+	// shell (TS-23). Residuo: demonio ya reparentado a init antes
+	// del snapshot; ver killTreeLinux.
 	shellPID := p.cmd.Process.Pid
-	for intento := 0; intento < 4; intento++ {
-		pids, grupos := sessionTreePIDs(shellPID)
-		if len(pids) == 0 {
-			break
-		}
-		for pgid := range grupos {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		}
-		for _, pid := range pids {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	killTreeLinux(shellPID, syscall.SIGKILL, 4)
 	if pidAlive(shellPID) {
 		return p.cmd.Process.Kill()
 	}
 	return nil
-}
-
-// sessionTreePIDs devuelve los pid de la sesion de la shell y sus
-// descendientes, con los grupos de procesos que ocupan.
-func sessionTreePIDs(shellPID int) (pids []int, grupos map[int]bool) {
-	grupos = map[int]bool{}
-	type info struct{ ppid, pgrp, session int }
-	todos := map[int]info{}
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return []int{shellPID}, map[int]bool{shellPID: true}
-	}
-	for _, e := range entries {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil {
-			continue
-		}
-		data, err := readRegularLimited(fmt.Sprintf("/proc/%d/stat", pid), 64<<10)
-		if err != nil {
-			continue
-		}
-		i := strings.LastIndex(string(data), ")")
-		if i < 0 {
-			continue
-		}
-		// Tras comm: state ppid pgrp session ...
-		fields := strings.Fields(string(data)[i+1:])
-		if len(fields) < 4 || fields[0] == "Z" {
-			continue
-		}
-		ppid, _ := strconv.Atoi(fields[1])
-		pgrp, _ := strconv.Atoi(fields[2])
-		session, _ := strconv.Atoi(fields[3])
-		todos[pid] = info{ppid, pgrp, session}
-	}
-	// Descendientes por ppid desde la shell.
-	enArbol := map[int]bool{shellPID: true}
-	for cambio := true; cambio; {
-		cambio = false
-		for pid, in := range todos {
-			if !enArbol[pid] && enArbol[in.ppid] {
-				enArbol[pid] = true
-				cambio = true
-			}
-		}
-	}
-	for pid, in := range todos {
-		if in.session == shellPID || enArbol[pid] {
-			pids = append(pids, pid)
-			if in.pgrp > 0 {
-				grupos[in.pgrp] = true
-			}
-		}
-	}
-	return pids, grupos
 }
 
 func (p *linuxPTY) Close() error {
@@ -205,7 +136,9 @@ func killProcessTree(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
 		return nil
 	}
-	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
+	// Timeout de shell: arbol completo, no solo el grupo (TS-23).
+	killTreeLinux(cmd.Process.Pid, syscall.SIGKILL, 4)
+	if pidAlive(cmd.Process.Pid) {
 		return cmd.Process.Kill()
 	}
 	return nil

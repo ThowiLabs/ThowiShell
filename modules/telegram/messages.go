@@ -29,10 +29,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net"
 	"net/http"
-	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -41,12 +41,15 @@ import (
 )
 
 const (
-	claveHashConsulta  = "query_token_hash"
-	claveFechaConsulta = "query_token_created"
-	claveLimiteHist    = "history_limit"
-	limiteMaxConsulta  = 500 // mensajes por respuesta, como maximo
-	limiteHistDefecto  = 500 // mensajes conservados si no se configura
-	limiteHistMaximo   = 100000
+	claveHashConsulta      = "query_token_hash"
+	claveFechaConsulta     = "query_token_created"
+	claveExpiraConsulta    = "query_token_expires"
+	ttlConsultaDefectoDias = 30
+	ttlConsultaMaxDias     = 3650
+	claveLimiteHist        = "history_limit"
+	limiteMaxConsulta      = 500 // mensajes por respuesta, como maximo
+	limiteHistDefecto      = 500 // mensajes conservados si no se configura
+	limiteHistMaximo       = 100000
 
 	// Limite por IP del endpoint publico: peticiones totales por
 	// minuto (un hook que consulta cada pocos segundos va sobrado) y
@@ -56,6 +59,8 @@ const (
 	maxFallosConsulta     = 30
 	ventanaFallos         = 10 * time.Minute
 	bloqueoConsulta       = 15 * time.Minute
+	maxIPsConsulta        = 4096 // tope del mapa por IP (TS-26)
+	maxGlobalConsulta     = 3000 // peticiones/min entre todas las IP
 
 	iconCopiar    = `<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>`
 	iconEnlace    = `<svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 5.93"/><path d="M14 10a5 5 0 0 0-7.07 0L4.1 12.83a5 5 0 0 0 7.07 7.07L13 18.07"/></svg>`
@@ -318,31 +323,89 @@ func (m *module) registrarSaliente(chatID, messageID int64, texto, tipo, fileID,
 
 // --- token de consulta ---
 
-// generarTokenConsulta crea un token nuevo (pisa el anterior: el
-// viejo deja de valer en el acto) y devuelve el token en claro, que
-// solo se muestra esta vez; en BD queda su hash SHA-256.
+// ttlConsultaDias: defecto del token de consulta. Manda
+// TELEGRAM_QUERY_TTL_DAYS si es valido (0 = sin caducidad); si no,
+// 30 dias. Un hook tiene un mes para renovar regenerando.
+func ttlConsultaDias() int {
+	if v := os.Getenv("TELEGRAM_QUERY_TTL_DAYS"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 && n <= ttlConsultaMaxDias {
+			return n
+		}
+	}
+	return ttlConsultaDefectoDias
+}
+
+// generarTokenConsulta crea un token nuevo con el TTL por defecto
+// (pisa el anterior: el viejo deja de valer en el acto).
 func (m *module) generarTokenConsulta() (string, error) {
+	token, _, err := m.generarTokenConsultaConTTL(-1)
+	return token, err
+}
+
+// generarTokenConsultaConTTL: dias<0 = defecto, 0 = sin caducidad
+// (solo si se pide expresamente), >0 = esos dias. Devuelve el
+// token en claro (solo se muestra esta vez; en BD va su hash) y
+// su caducidad unix (0 = sin caducidad).
+func (m *module) generarTokenConsultaConTTL(dias int) (string, int64, error) {
+	if dias < 0 {
+		dias = ttlConsultaDias()
+	}
+	if dias > ttlConsultaMaxDias {
+		return "", 0, fmt.Errorf("ttl_days maximo %d", ttlConsultaMaxDias)
+	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	token := base64.RawURLEncoding.EncodeToString(b)
 	sum := sha256.Sum256([]byte(token))
+	ahora := time.Now()
+	var expires int64
+	if dias > 0 {
+		expires = ahora.Add(time.Duration(dias) * 24 * time.Hour).Unix()
+	}
 	m.set(claveHashConsulta, hex.EncodeToString(sum[:]))
-	m.set(claveFechaConsulta, strconv.FormatInt(time.Now().Unix(), 10))
-	return token, nil
+	m.set(claveFechaConsulta, strconv.FormatInt(ahora.Unix(), 10))
+	m.set(claveExpiraConsulta, strconv.FormatInt(expires, 10))
+	return token, expires, nil
+}
+
+// migrarCaducidadConsulta: tokens de antes del TTL no mueren al
+// actualizar; se les da el TTL por defecto desde ahora para que
+// el hook siga vivo y haya margen de renovar.
+func (m *module) migrarCaducidadConsulta() {
+	if m.get(claveHashConsulta) == "" || m.get(claveExpiraConsulta) != "" {
+		return
+	}
+	var expires int64
+	if dias := ttlConsultaDias(); dias > 0 {
+		expires = time.Now().Add(time.Duration(dias) * 24 * time.Hour).Unix()
+	}
+	m.set(claveExpiraConsulta, strconv.FormatInt(expires, 10))
+}
+
+// consultaInfo: creada, caducidad (0 = sin caducidad) y si sigue
+// activa (hay token y no caduco).
+func (m *module) consultaInfo() (int64, int64, bool) {
+	if m.get(claveHashConsulta) == "" {
+		return 0, 0, false
+	}
+	creada, _ := strconv.ParseInt(m.get(claveFechaConsulta), 10, 64)
+	expires, _ := strconv.ParseInt(m.get(claveExpiraConsulta), 10, 64)
+	if expires > 0 && time.Now().Unix() > expires {
+		return creada, expires, false
+	}
+	return creada, expires, true
 }
 
 func (m *module) consultaActiva() (int64, bool) {
-	if m.get(claveHashConsulta) == "" {
-		return 0, false
-	}
-	creada, _ := strconv.ParseInt(m.get(claveFechaConsulta), 10, 64)
-	return creada, true
+	creada, _, activa := m.consultaInfo()
+	return creada, activa
 }
 
 // tokenConsultaValido compara el hash del token recibido con el
-// guardado en tiempo constante. Sin URL generada, nunca vale.
+// guardado en tiempo constante y exige que no haya caducado.
+// Sin URL generada, nunca vale.
 func (m *module) tokenConsultaValido(token string) bool {
 	sum := sha256.Sum256([]byte(token))
 	guardado, err := hex.DecodeString(m.get(claveHashConsulta))
@@ -350,7 +413,11 @@ func (m *module) tokenConsultaValido(token string) bool {
 		_ = subtle.ConstantTimeCompare(sum[:], make([]byte, len(sum)))
 		return false
 	}
-	return subtle.ConstantTimeCompare(sum[:], guardado) == 1
+	if subtle.ConstantTimeCompare(sum[:], guardado) != 1 {
+		return false
+	}
+	expires, _ := strconv.ParseInt(m.get(claveExpiraConsulta), 10, 64)
+	return expires == 0 || time.Now().Unix() <= expires
 }
 
 // --- limite por IP ---
@@ -362,9 +429,10 @@ type registroIP struct {
 }
 
 type limitadorConsulta struct {
-	mu    sync.Mutex
-	porIP map[string]*registroIP
-	ahora func() time.Time
+	mu     sync.Mutex
+	porIP  map[string]*registroIP
+	global []time.Time
+	ahora  func() time.Time
 }
 
 func (m *module) limitador() *limitadorConsulta {
@@ -384,24 +452,48 @@ func podar(ts []time.Time, desde time.Time) []time.Time {
 	return ts[i:]
 }
 
-// permitir cuenta la peticion y dice si puede seguir; si no, cuanto
-// esperar. Bloqueo por fallos y techo de peticiones por minuto.
-func (l *limitadorConsulta) permitir(ip string) (time.Duration, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	ahora := l.ahora()
-	if len(l.porIP) > 10000 { // limpieza ocasional de IPs viejas
+// registroPara devuelve el registro de la IP sin que el mapa
+// crezca sin tope (TS-26): con el mapa lleno se podan las IPs
+// inactivas y, si aun asi no hay hueco, las IPs nuevas comparten
+// un registro desborde (cuentan juntas, no se les regala limite).
+func (l *limitadorConsulta) registroPara(ip string, ahora time.Time) *registroIP {
+	if r := l.porIP[ip]; r != nil {
+		return r
+	}
+	if len(l.porIP) >= maxIPsConsulta {
 		for k, r := range l.porIP {
-			if ahora.Sub(r.bloqueadoHasta) > ventanaFallos && len(podar(r.peticiones, ahora.Add(-ventanaPeticiones))) == 0 {
+			if k == "__desborde__" {
+				continue
+			}
+			if ahora.After(r.bloqueadoHasta) &&
+				len(podar(r.peticiones, ahora.Add(-ventanaPeticiones))) == 0 &&
+				len(podar(r.fallos, ahora.Add(-ventanaFallos))) == 0 {
 				delete(l.porIP, k)
 			}
 		}
 	}
-	r := l.porIP[ip]
-	if r == nil {
-		r = &registroIP{}
-		l.porIP[ip] = r
+	if len(l.porIP) >= maxIPsConsulta {
+		ip = "__desborde__"
+		if r := l.porIP[ip]; r != nil {
+			return r
+		}
 	}
+	r := &registroIP{}
+	l.porIP[ip] = r
+	return r
+}
+
+// permitir cuenta la peticion y dice si puede seguir; si no, cuanto
+// esperar. Bloqueo por fallos, techo por IP y techo global.
+func (l *limitadorConsulta) permitir(ip string) (time.Duration, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ahora := l.ahora()
+	l.global = podar(l.global, ahora.Add(-ventanaPeticiones))
+	if len(l.global) >= maxGlobalConsulta {
+		return l.global[0].Add(ventanaPeticiones).Sub(ahora), false
+	}
+	r := l.registroPara(ip, ahora)
 	if ahora.Before(r.bloqueadoHasta) {
 		return r.bloqueadoHasta.Sub(ahora), false
 	}
@@ -410,6 +502,7 @@ func (l *limitadorConsulta) permitir(ip string) (time.Duration, bool) {
 		return r.peticiones[0].Add(ventanaPeticiones).Sub(ahora), false
 	}
 	r.peticiones = append(r.peticiones, ahora)
+	l.global = append(l.global, ahora)
 	return 0, true
 }
 
@@ -417,11 +510,7 @@ func (l *limitadorConsulta) registrarFallo(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	ahora := l.ahora()
-	r := l.porIP[ip]
-	if r == nil {
-		r = &registroIP{}
-		l.porIP[ip] = r
-	}
+	r := l.registroPara(ip, ahora)
 	r.fallos = append(podar(r.fallos, ahora.Add(-ventanaFallos)), ahora)
 	if len(r.fallos) >= maxFallosConsulta {
 		r.bloqueadoHasta = ahora.Add(bloqueoConsulta)
@@ -434,70 +523,26 @@ func (l *limitadorConsulta) registrarExito(ip string) {
 	defer l.mu.Unlock()
 	if r := l.porIP[ip]; r != nil {
 		r.fallos = nil
+	} else if r := l.porIP["__desborde__"]; r != nil && len(l.porIP) >= maxIPsConsulta {
+		r.fallos = nil
 	}
 }
 
-// ipCliente: IP real tras un proxy local (tunel Gradio, Caddy en la
-// misma maquina), mismo criterio que el rate limit de login del
-// nucleo. Una conexion directa de IP publica no puede falsificarla
-// con cabeceras.
-func ipCliente(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
+// ipCliente: IP real segun TRUST_PROXY del nucleo (TS-26, mismo
+// criterio que el login, TS-02): las cabeceras de proxy solo se
+// leen si la conexion directa viene de un proxy confiable
+// (auto = loopback; lista = proxies exactos). Antes bastaba un
+// par privado para falsificar la IP con CF-Connecting-IP/XFF y
+// evadir el limite. Sin nucleo, manda la IP de la conexion.
+func (m *module) ipCliente(r *http.Request) string {
+	if m.core != nil {
+		return m.core.ClientIP(r)
 	}
-	remota, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
-	remota = remota.Unmap()
-	if !esLocalOPrivada(remota) {
-		return remota.String()
-	}
-	if a, ok := parseIP(r.Header.Get("CF-Connecting-IP")); ok {
-		return a.String()
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		var cadena []netip.Addr
-		for _, parte := range strings.Split(xff, ",") {
-			if a, ok := parseIP(parte); ok {
-				cadena = append(cadena, a)
-			}
-		}
-		for i := len(cadena) - 1; i >= 0; i-- {
-			if !esLocalOPrivada(cadena[i]) {
-				return cadena[i].String()
-			}
-		}
-		if len(cadena) > 0 {
-			return cadena[0].String()
-		}
-	}
-	if a, ok := parseIP(r.Header.Get("X-Real-IP")); ok {
-		return a.String()
-	}
-	return remota.String()
-}
-
-func parseIP(s string) (netip.Addr, bool) {
-	s = strings.Trim(strings.TrimSpace(s), `"`)
-	if host, _, err := net.SplitHostPort(s); err == nil {
-		s = host
-	}
-	s = strings.Trim(s, "[]")
-	if i := strings.IndexByte(s, '%'); i >= 0 {
-		s = s[:i]
-	}
-	a, err := netip.ParseAddr(s)
-	return a.Unmap(), err == nil
-}
-
-func esLocalOPrivada(a netip.Addr) bool {
-	a = a.Unmap()
-	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() {
-		return true
-	}
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10).Contains(a)
+	return strings.Trim(host, "[]")
 }
 
 // --- endpoint publico de consulta ---
@@ -539,7 +584,7 @@ func escanearMensajes(rows interface {
 // ese cursor, tambien en orden, para que un hook guarde next_cursor
 // y no pierda ni repita mensajes. Sin token valido: 404.
 func (m *module) mensajesPublicos(w http.ResponseWriter, r *http.Request) {
-	ip := ipCliente(r)
+	ip := m.ipCliente(r)
 	lim := m.limitador()
 	if espera, ok := lim.permitir(ip); !ok {
 		segundos := int(espera.Seconds()) + 1
@@ -641,7 +686,7 @@ func errorConsulta(w http.ResponseWriter, texto string) {
 // --- panel: tarjeta y acciones de la URL de consulta ---
 
 func (m *module) tarjetaConsulta(csrf string) string {
-	creada, activa := m.consultaActiva()
+	creada, expira, activa := m.consultaInfo()
 	var b strings.Builder
 	b.WriteString(`<div class="card"><h2>Historial y URL de consulta</h2>`)
 	limite := m.limiteHistorial()
@@ -651,13 +696,21 @@ func (m *module) tarjetaConsulta(csrf string) string {
 	}
 	b.WriteString(`<p class="muted">Se guarda lo que entra y sale por el bot (` +
 		strconv.FormatInt(m.totalMensajes(), 10) +
-		` mensajes, ` + retencion + `; al llegar uno nuevo se borran los viejos que sobren). De la multimedia solo se guarda el file_id, nunca el archivo. La URL de consulta deja leer ese historial en JSON sin login, para un hook o agente externo; el token solo se muestra al generarla.</p>`)
+		` mensajes, ` + retencion + `; al llegar uno nuevo se borran los viejos que sobren). De la multimedia solo se guarda el file_id, nunca el archivo. La URL de consulta deja leer ese historial en JSON sin login, para un hook o agente externo; el token solo se muestra al generarla, caduca a los ` + strconv.Itoa(ttlConsultaDias()) + ` dias (TELEGRAM_QUERY_TTL_DAYS) y tambien vale en cabecera Authorization: Bearer.</p>`)
 	if activa {
 		fecha := ""
 		if creada > 0 {
 			fecha = ` <span class="muted">desde el ` + time.Unix(creada, 0).Format("2006-01-02 15:04") + `</span>`
 		}
+		if expira > 0 {
+			fecha += ` <span class="muted">caduca el ` + time.Unix(expira, 0).Format("2006-01-02") + `</span>`
+		} else {
+			fecha += ` <span class="muted">sin caducidad</span>`
+		}
 		b.WriteString(`<p><span class="badge ok">URL activa</span>` + fecha + `</p>`)
+	} else if expira > 0 {
+		b.WriteString(`<p><span class="badge">URL caducada</span> <span class="muted">el ` +
+			time.Unix(expira, 0).Format("2006-01-02") + `; genera otra para renovar el hook</span></p>`)
 	} else {
 		b.WriteString(`<p><span class="badge">Sin URL</span></p>`)
 	}
@@ -743,7 +796,7 @@ func (m *module) modalConsulta(urlConsulta string) string {
 	return m.core.Modal("modal-telegram-consulta", "URL de consulta", true,
 		`<label>URL con token (se muestra una sola vez)</label>`+
 			`<input readonly value="`+html.EscapeString(urlConsulta)+`">`+
-			`<p class="muted">Guardala ahora: no se volvera a mostrar. Quien la tenga puede leer el historial completo de Telegram.</p>`+
+			`<p class="muted">Guardala ahora: no se volvera a mostrar. Quien la tenga puede leer el historial completo de Telegram hasta que caduque (30 dias por defecto) o la revoques.</p>`+
 			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cerrar</button>`+
 			`<button class="btn" type="button" title="Copiar URL" aria-label="Copiar URL" data-copy="`+
 			html.EscapeString(urlConsulta)+`">`+iconCopiar+`Copiar URL</button></div>`)
@@ -766,6 +819,7 @@ func (m *module) generarConsulta(w http.ResponseWriter, r *http.Request) {
 func (m *module) revocarTokenConsulta() {
 	m.set(claveHashConsulta, "")
 	m.set(claveFechaConsulta, "0")
+	m.set(claveExpiraConsulta, "0")
 }
 
 func (m *module) revocarConsulta(w http.ResponseWriter, r *http.Request) {
@@ -778,8 +832,9 @@ func (m *module) revocarConsulta(w http.ResponseWriter, r *http.Request) {
 // Devuelve la URL completa una sola vez (en BD solo va el hash).
 func (m *module) toolMessagesURL(raw json.RawMessage) (string, bool) {
 	var args struct {
-		Action string `json:"action"`
-		Base   string `json:"base"`
+		Action  string `json:"action"`
+		Base    string `json:"base"`
+		TTLDays *int   `json:"ttl_days"`
 	}
 	_ = json.Unmarshal(raw, &args)
 	if args.Action == "revoke" {
@@ -801,17 +856,33 @@ func (m *module) toolMessagesURL(raw json.RawMessage) (string, bool) {
 		}
 		base = strings.TrimSuffix(base, "/")
 	}
-	token, err := m.generarTokenConsulta()
+	dias := -1
+	if args.TTLDays != nil {
+		dias = *args.TTLDays
+		if dias < 0 || dias > ttlConsultaMaxDias {
+			return "ttl_days debe ser 0 (sin caducidad) o un entero de dias hasta " + strconv.Itoa(ttlConsultaMaxDias), true
+		}
+	}
+	token, expires, err := m.generarTokenConsultaConTTL(dias)
 	if err != nil {
 		return "no se pudo generar la URL: " + err.Error(), true
 	}
+	nota := "URL secreta, se muestra una sola vez y pisa la anterior. " +
+		"GET devuelve JSON con los ultimos 500; usa after=<next_cursor> para solo nuevos " +
+		"e ignora direction=out/from_bot para no responderte a ti mismo. " +
+		"El token tambien vale en cabecera Authorization: Bearer (sin token en la URL). " +
+		"Revocala con telegram_messages_url action=revoke."
+	if expires > 0 {
+		nota += " Caduca el " + time.Unix(expires, 0).Format("2006-01-02") + ": regenera antes para renovar el hook."
+	} else {
+		nota += " Sin caducidad (ttl_days=0)."
+	}
 	out, _ := json.Marshal(map[string]any{
-		"ok":  true,
-		"url": base + "/modules/telegram/messages?token=" + token,
-		"nota": "URL secreta, se muestra una sola vez y pisa la anterior. " +
-			"GET devuelve JSON con los ultimos 500; usa after=<next_cursor> para solo nuevos " +
-			"e ignora direction=out/from_bot para no responderte a ti mismo. " +
-			"Revocala con telegram_messages_url action=revoke.",
+		"ok":      true,
+		"url":     base + "/modules/telegram/messages?token=" + token,
+		"token":   token,
+		"expires": expires,
+		"nota":    nota,
 	})
 	return string(out), false
 }

@@ -39,6 +39,74 @@ const (
 	procKeepDone    = 24 * time.Hour
 )
 
+// redactSecrets sustituye valores de env_secrets/sudo_secret en
+// salidas y logs: si el comando imprime su entorno (env, set,
+// un error con la URL), el secreto no llega al contexto del
+// agente ni al panel. Valores de menos de 4 caracteres no se
+// redactan: destrozarian la salida (y no son secretos reales).
+func redactSecrets(text string, values []string) string {
+	for _, v := range sortedSecretValues(values) {
+		text = strings.ReplaceAll(text, v, "***")
+	}
+	return text
+}
+
+func sortedSecretValues(values []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range values {
+		if len(v) >= 4 && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// streamRedactor redacta en streaming sin que un secreto partido
+// entre dos lecturas se escape: retiene la cola que podria ser
+// prefijo de un secreto hasta la siguiente escritura o flush.
+type streamRedactor struct {
+	values  []string
+	pending string
+}
+
+func newStreamRedactor(values []string) *streamRedactor {
+	return &streamRedactor{values: sortedSecretValues(values)}
+}
+
+func (r *streamRedactor) write(p []byte) []byte {
+	if len(r.values) == 0 {
+		return p
+	}
+	text := redactSecrets(r.pending+string(p), r.values)
+	r.pending = ""
+	// Cola que es prefijo propio de algun secreto: a esperar.
+	maxHold := 0
+	for _, v := range r.values {
+		for n := 1; n < len(v) && n <= len(text); n++ {
+			if strings.HasSuffix(text, v[:n]) && n > maxHold {
+				maxHold = n
+			}
+		}
+	}
+	if maxHold > 0 {
+		r.pending = text[len(text)-maxHold:]
+		text = text[:len(text)-maxHold]
+	}
+	return []byte(text)
+}
+
+func (r *streamRedactor) flush() []byte {
+	if r.pending == "" {
+		return nil
+	}
+	out := redactSecrets(r.pending, r.values)
+	r.pending = ""
+	return []byte(out)
+}
+
 // logBuffer es un anillo real con offset absoluto: total cuenta
 // todos los bytes desde el inicio y buf guarda solo la cola, sin
 // recopiar 2 MiB en cada escritura (TS-17). Crece bajo demanda
@@ -437,7 +505,7 @@ func (m *procManager) sampleUsage(p *bgProcess) {
 
 // start arranca el proceso desacoplado. env ya trae env_secrets
 // inyectados; sudoPass solo para elevado en Linux.
-func (m *procManager) start(name, command, cwd string, env, envNames []string, elevated bool, sudoPass string) (*bgProcess, error) {
+func (m *procManager) start(name, command, cwd string, env, envNames []string, elevated bool, sudoPass string, redact ...[]string) (*bgProcess, error) {
 	// Reserva de hueco bajo el mismo lock que cuenta (TS-17): sin
 	// esto, N arranques concurrentes veian hueco a la vez.
 	m.mu.Lock()
@@ -485,15 +553,28 @@ func (m *procManager) start(name, command, cwd string, env, envNames []string, e
 	m.mu.Unlock()
 	readingDone := make(chan struct{})
 	if proc.output != nil {
+		var redactValues []string
+		if len(redact) > 0 {
+			redactValues = redact[0]
+		}
+		if sudoPass != "" {
+			redactValues = append(redactValues, sudoPass)
+		}
+		redactor := newStreamRedactor(redactValues)
 		go func() {
 			defer close(readingDone)
 			buf := make([]byte, 8192)
 			for {
 				n, rerr := proc.output.Read(buf)
 				if n > 0 {
-					p.logs.write(buf[:n])
+					if out := redactor.write(buf[:n]); len(out) > 0 {
+						p.logs.write(out)
+					}
 				}
 				if rerr != nil {
+					if out := redactor.flush(); len(out) > 0 {
+						p.logs.write(out)
+					}
 					return
 				}
 			}
@@ -703,16 +784,20 @@ func startCmdBackground(cmd *exec.Cmd, cwd string, env []string, stdinData strin
 
 // --- Herramientas MCP ---
 
-func (a *app) procEnv(envSecrets []string) ([]string, error) {
+// procEnv inyecta env_secrets y devuelve tambien los valores,
+// solo para redactarlos de la salida/logs (nunca se devuelven).
+func (a *app) procEnv(envSecrets []string) ([]string, []string, error) {
 	env := baseEnv(false)
+	var values []string
 	for _, name := range envSecrets {
 		value, err := a.secretValue(name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		values = append(values, value)
 		env = mergeEnv(env, []string{name + "=" + value})
 	}
-	return env, nil
+	return env, values, nil
 }
 
 func (a *app) toolProcessStart(raw json.RawMessage) (string, bool) {
@@ -727,7 +812,7 @@ func (a *app) toolProcessStart(raw json.RawMessage) (string, bool) {
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Command) == "" {
 		return "command es obligatorio", true
 	}
-	env, err := a.procEnv(args.EnvSecrets)
+	env, secretValues, err := a.procEnv(args.EnvSecrets)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -742,7 +827,7 @@ func (a *app) toolProcessStart(raw json.RawMessage) (string, bool) {
 		}
 		sudoPass = value
 	}
-	p, err := a.procs.start(args.Name, args.Command, args.Cwd, env, args.EnvSecrets, args.Elevated, sudoPass)
+	p, err := a.procs.start(args.Name, args.Command, args.Cwd, env, args.EnvSecrets, args.Elevated, sudoPass, secretValues)
 	if err != nil {
 		return err.Error(), true
 	}

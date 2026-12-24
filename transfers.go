@@ -458,6 +458,12 @@ func (a *app) receiveUpload(r *http.Request, dest string) (int64, error) {
 
 // --- question ---
 
+const (
+	questionMaxLen  = 2000 // pregunta y respuesta
+	questionMaxOpts = 10
+	questionOptLen  = 200
+)
+
 func (a *app) toolQuestion(raw json.RawMessage) (string, bool) {
 	var args struct {
 		Question string   `json:"question"`
@@ -465,6 +471,17 @@ func (a *app) toolQuestion(raw json.RawMessage) (string, bool) {
 	}
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Question) == "" {
 		return "question es obligatoria", true
+	}
+	if len(args.Question) > questionMaxLen {
+		return "question demasiado larga (max 2000 caracteres)", true
+	}
+	if len(args.Options) > questionMaxOpts {
+		return "demasiadas options (max 10)", true
+	}
+	for _, opt := range args.Options {
+		if len(opt) > questionOptLen {
+			return "option demasiado larga (max 200 caracteres)", true
+		}
 	}
 	a.cleanupExpiredLinks()
 	options, _ := json.Marshal(args.Options)
@@ -556,25 +573,38 @@ func (a *app) questionPage(w http.ResponseWriter, r *http.Request) {
 			`<button class="btn ghost" type="submit" style="width:100%;justify-content:center">` + html.EscapeString(opt) + `</button></form>`)
 	}
 	b.WriteString(`<form method="post" action="` + action + `">` +
-		`<label>Respuesta</label><input name="answer" required autofocus>` +
+		`<label>Respuesta</label><input name="answer" maxlength="2000" required autofocus>` +
 		`<button class="btn" type="submit" style="width:100%;justify-content:center">Responder</button></form>` +
 		`<p class="muted">Enlace valido hasta ` + time.Unix(row.Expires, 0).Format("15:04") + `</p>`)
 	a.linkPage(w, r, http.StatusOK, "Pregunta", b.String())
 }
 
 func (a *app) questionSubmit(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	row, ok := a.questionByToken(r.PathValue("token"))
 	if !ok {
 		a.linkPage(w, r, http.StatusGone, "Pregunta", `<h2>`+iconQuestion+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se respondio. Pide uno nuevo.</p>`)
 		return
 	}
 	answer := strings.TrimSpace(r.FormValue("answer"))
-	if answer == "" {
+	if answer == "" || len(answer) > questionMaxLen {
 		a.questionPage(w, r)
 		return
 	}
-	_, _ = a.store.db.Exec(`UPDATE questions SET status='respondido',answer=?,answered=?,token_hash='',tunnel_id=0 WHERE id=?`,
-		answer, time.Now().Unix(), row.ID)
+	// Respuesta atomica de un solo uso: solo gana quien pasa de
+	// pendiente a respondido con el token aun vigente; una
+	// carrera con el mismo enlace no pisa la primera respuesta.
+	res, err := a.store.db.Exec(`UPDATE questions SET status='respondido',answer=?,answered=?,token_hash='',tunnel_id=0
+		WHERE id=? AND status='pendiente' AND token_hash=? AND expires>?`,
+		answer, time.Now().Unix(), row.ID, hashToken(r.PathValue("token")), time.Now().Unix())
+	if err != nil {
+		a.linkPage(w, r, http.StatusInternalServerError, "Pregunta", `<h2>`+iconQuestion+` Error</h2><p class="muted">No se pudo guardar la respuesta.</p>`)
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		a.linkPage(w, r, http.StatusGone, "Pregunta", `<h2>`+iconQuestion+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se respondio. Pide uno nuevo.</p>`)
+		return
+	}
 	a.scheduleTunnelRemove(row.TunnelID)
 	a.linkPage(w, r, http.StatusOK, "Pregunta", `<h2>`+iconQuestion+` Gracias</h2><p class="muted">Respuesta guardada. Ya puedes cerrar esta pagina.</p>`)
 }

@@ -50,6 +50,7 @@ type config struct {
 	Shell           string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
 	TrustProxy      string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
 	TerminalTTLDays int    // TERMINAL_TTL_DAYS: dias sin cliente ni actividad (defecto 7, 0=nunca)
+	TunnelTTLHours  int    // TUNNEL_TTL_HOURS: caducidad de tuneles nuevos (defecto 24, 0=sin caducidad)
 	// Guardian de recursos (0 = chequeo desactivado).
 	GuardianDiskPct         float64 // GUARDIAN_DISK_PCT (defecto 85)
 	GuardianDiskCriticalPct float64 // GUARDIAN_DISK_CRITICAL_PCT (defecto 95)
@@ -108,6 +109,7 @@ func loadConfig(args []string) (config, error) {
 	fVersion := fs.Bool("version", false, "imprime la version y sale")
 	fTrust := fs.String("trust-proxy", "", "proxies confiables: auto, siempre, nunca o IP/CIDR separados por comas")
 	fTermTTL := fs.Int("terminal-ttl-days", -1, "dias que vive una sesion de terminal sin cliente ni actividad (defecto 7, 0=nunca)")
+	fTunTTL := fs.Int("tunnel-ttl-hours", -1, "horas que vive un tunel nuevo antes de caducar (defecto 24, 0=sin caducidad)")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
@@ -131,7 +133,7 @@ func loadConfig(args []string) (config, error) {
 		}
 		return dot[envKey]
 	}
-	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion, TerminalTTLDays: 7,
+	cfg := config{Port: 8080, DataDir: "./data", ShowVersion: *fVersion, TerminalTTLDays: 7, TunnelTTLHours: 24,
 		GuardianDiskPct: 85, GuardianDiskCriticalPct: 95, GuardianRAMPct: 95, GuardianCPUPct: 95}
 	cfg.Pass = pick(*fPass, "PASS")
 	switch {
@@ -176,6 +178,19 @@ func loadConfig(args []string) (config, error) {
 	}
 	if *fTermTTL >= 0 {
 		cfg.TerminalTTLDays = *fTermTTL
+	}
+	if v := pick("", "TUNNEL_TTL_HOURS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > tunnelMaxTTLHours {
+			return config{}, fmt.Errorf("TUNNEL_TTL_HOURS invalido: %q (0-%d, 0=sin caducidad)", v, tunnelMaxTTLHours)
+		}
+		cfg.TunnelTTLHours = n
+	}
+	if *fTunTTL >= 0 {
+		if *fTunTTL > tunnelMaxTTLHours {
+			return config{}, fmt.Errorf("-tunnel-ttl-hours fuera de rango (0-%d)", tunnelMaxTTLHours)
+		}
+		cfg.TunnelTTLHours = *fTunTTL
 	}
 	for _, g := range []struct {
 		key string
@@ -289,6 +304,8 @@ func runCtx(ctx context.Context, args []string) error {
 	trust, _ := parseProxyTrust(cfg.TrustProxy) // validado en loadConfig
 	a := &app{cfg: cfg, store: st, limit: newLoginLimiter(st, trust)}
 	a.tunnels = newTunnelManager(st)
+	a.tunnels.ownPort = cfg.Port
+	a.tunnels.defaultTTL = time.Duration(cfg.TunnelTTLHours) * time.Hour // 0 explicito = sin caducidad
 	a.procs = newProcManager(a)
 	a.metrics = newMetricsSampler()
 	if _, err := a.serverSecretKey(); err != nil { // se genera sola en datos (600)
@@ -297,7 +314,8 @@ func runCtx(ctx context.Context, args []string) error {
 	a.migrateWrappedPermanentes() // envueltos viejos: migran sin login
 	a.cleanupExpiredFill()        // enlaces vencidos: fuera token y tunel propio
 	a.cleanupExpiredLinks()
-	a.initModules(ctx) // modulos activados; si uno falla, sigue sin el
+	a.reconcileOwnedTunnels() // tuneles de enlaces ya sin dueno
+	a.initModules(ctx)        // modulos activados; si uno falla, sigue sin el
 	defer a.modules.shutdown()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
@@ -329,6 +347,8 @@ func runCtx(ctx context.Context, args []string) error {
 			a.purgeExpiredSecrets()
 			a.procs.cleanupDone()
 			a.cleanupOAuthClients()
+			a.tm().expireDue()        // tuneles caducados: fuera
+			a.reconcileOwnedTunnels() // tuneles de enlaces huerfanos
 		}
 	}()
 	log.Printf("ThowiShell %s en http://0.0.0.0:%d (datos en %s, shell %s)", displayVersion(), cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)

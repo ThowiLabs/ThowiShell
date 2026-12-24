@@ -6,16 +6,16 @@ package main
 //   - internet: este servidor <-> Cloudflare (salida real de la
 //     instancia), progreso en vivo por SSE.
 // Endpoints POST con sesion y CSRF (requireAuth), acotados en
-// tiempo y bytes, una prueba a la vez por sesion. El modo internet
+// tiempo y bytes, UNA prueba a la vez en todo el servidor (no por
+// sesion: varias sesiones no multiplican el consumo) y con
+// cooldown entre pruebas. El modo internet
 // solo habla con el endpoint publico fijo de Cloudflare: el cliente
 // no puede pasar URLs (sin SSRF).
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"html"
 	"io"
@@ -34,26 +34,83 @@ const (
 	speedChunk      = 64 << 10
 )
 
-// speedBusy: sesiones con una fase de descarga/subida en curso.
-var speedBusy = struct {
-	sync.Mutex
-	m map[string]bool
-}{m: map[string]bool{}}
+// Limite global del speedtest: una sola fase de transferencia en
+// todo el servidor a la vez (antes era por sesion y N sesiones
+// saturaban N veces el enlace/cuota) y cooldown al terminar: el
+// modo internet consume ancho de banda real de la instancia, asi
+// que espera mas entre pruebas; el modo enlace permite encadenar
+// las fases de una misma prueba (descarga y luego subida) pero no
+// repetir pruebas en bucle. Son variables para bajarlas en tests.
+var (
+	speedInternetCooldown = 60 * time.Second
+	speedLinkCooldown     = 10 * time.Second
+	// Ventana en la que descarga+subida cuentan como la misma
+	// prueba de enlace y no les aplica el cooldown entre si.
+	speedLinkPhaseWindow = 30 * time.Second
+)
 
-func (a *app) speedAcquire(r *http.Request) (func(), bool) {
-	sum := sha256.Sum256([]byte(a.sessionToken(r)))
-	key := hex.EncodeToString(sum[:8])
-	speedBusy.Lock()
-	defer speedBusy.Unlock()
-	if speedBusy.m[key] {
+type speedGate struct {
+	sync.Mutex
+	busy          bool
+	cooldownUntil time.Time // no empezar otra prueba hasta aqui
+	lastLinkPhase time.Time // ultima fase de enlace terminada
+}
+
+var speedGlobal speedGate
+
+// speedAcquire reserva el speedtest global. internet=true para el
+// modo contra Cloudflare. Devuelve release y, si no hay hueco, la
+// espera restante para el Retry-After.
+func speedAcquire(internet bool) (func(), time.Duration, bool) {
+	now := time.Now()
+	speedGlobal.Lock()
+	defer speedGlobal.Unlock()
+	if speedGlobal.busy {
+		return nil, 5 * time.Second, false
+	}
+	if now.Before(speedGlobal.cooldownUntil) {
+		// Excepcion: encadenar la otra fase de la misma prueba de
+		// enlace (descarga -> subida) dentro de su ventana.
+		sameLinkTest := !internet && !speedGlobal.lastLinkPhase.IsZero() &&
+			now.Sub(speedGlobal.lastLinkPhase) <= speedLinkPhaseWindow
+		if !sameLinkTest {
+			return nil, time.Until(speedGlobal.cooldownUntil), false
+		}
+	}
+	speedGlobal.busy = true
+	return func() {
+		speedGlobal.Lock()
+		speedGlobal.busy = false
+		if internet {
+			speedGlobal.cooldownUntil = time.Now().Add(speedInternetCooldown)
+			speedGlobal.lastLinkPhase = time.Time{}
+		} else {
+			speedGlobal.cooldownUntil = time.Now().Add(speedLinkCooldown)
+			speedGlobal.lastLinkPhase = time.Now()
+		}
+		speedGlobal.Unlock()
+	}, 0, true
+}
+
+// speedAcquireHTTP reserva o responde 429 con Retry-After.
+func speedAcquireHTTP(w http.ResponseWriter, internet bool) (func(), bool) {
+	release, wait, ok := speedAcquire(internet)
+	if !ok {
+		secs := int(wait.Seconds()) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		http.Error(w, "speedtest ocupado o en espera: reintenta en "+strconv.Itoa(secs)+" s", http.StatusTooManyRequests)
 		return nil, false
 	}
-	speedBusy.m[key] = true
-	return func() {
-		speedBusy.Lock()
-		delete(speedBusy.m, key)
-		speedBusy.Unlock()
-	}, true
+	return release, true
+}
+
+// speedResetGate deja la puerta como nueva (tests).
+func speedResetGate() {
+	speedGlobal.Lock()
+	speedGlobal.busy = false
+	speedGlobal.cooldownUntil = time.Time{}
+	speedGlobal.lastLinkPhase = time.Time{}
+	speedGlobal.Unlock()
 }
 
 // speedParams acota segundos y MiB pedidos por el cliente.
@@ -85,13 +142,15 @@ func (a *app) speedPing(w http.ResponseWriter, r *http.Request) {
 // speedDownload sirve datos incompresibles (aleatorios) hasta que
 // el cliente corta, vence el tiempo o se llega al tope de bytes.
 func (a *app) speedDownload(w http.ResponseWriter, r *http.Request) {
-	release, ok := a.speedAcquire(r)
+	release, ok := speedAcquireHTTP(w, false)
 	if !ok {
-		http.Error(w, "ya hay una prueba en curso", http.StatusConflict)
 		return
 	}
 	defer release()
 	dur, max := speedParams(r)
+	// Un lector lento no retiene la fase (ni el hueco global) mas
+	// alla de su duracion: deadline de escritura por respuesta.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(dur + 2*time.Second))
 	speedNoStore(w)
 	w.Header().Set("Content-Type", "application/octet-stream")
 	flusher, _ := w.(http.Flusher)
@@ -124,9 +183,8 @@ func (a *app) speedDownload(w http.ResponseWriter, r *http.Request) {
 
 // speedUpload descarta lo recibido y reporta bytes y segundos.
 func (a *app) speedUpload(w http.ResponseWriter, r *http.Request) {
-	release, ok := a.speedAcquire(r)
+	release, ok := speedAcquireHTTP(w, false)
 	if !ok {
-		http.Error(w, "ya hay una prueba en curso", http.StatusConflict)
 		return
 	}
 	defer release()
@@ -256,9 +314,8 @@ func speedCFServer(h http.Header) string {
 // speedInternet mide ping/descarga/subida de la instancia contra
 // Cloudflare y manda el progreso en vivo por SSE.
 func (a *app) speedInternet(w http.ResponseWriter, r *http.Request) {
-	release, ok := a.speedAcquire(r)
+	release, ok := speedAcquireHTTP(w, true)
 	if !ok {
-		http.Error(w, "ya hay una prueba en curso", http.StatusConflict)
 		return
 	}
 	defer release()
@@ -454,7 +511,9 @@ func speedCFTransfer(ctx context.Context, client *http.Client, upload bool, send
 			if upload {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 			} else {
-				_, _ = io.Copy(io.Discard, speedCountReader{r: resp.Body, n: &total})
+				// Tope por respuesta ademas del global: un servidor
+				// que mande mas de lo pedido no se lee entero.
+				_, _ = io.Copy(io.Discard, speedCountReader{r: io.LimitReader(resp.Body, speedCFDownBytes+1), n: &total})
 			}
 			resp.Body.Close()
 		}

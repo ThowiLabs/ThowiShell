@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,6 +35,36 @@ const (
 	uploadMaxBytes = 2 << 30 // 2 GiB, streaming a disco
 	downloadMax    = 2 << 30 // 2 GiB por archivo
 )
+
+// Cuotas de subida: como mucho 2 subidas a la vez en todo el
+// servidor (disco temporal acotado a 2x2 GiB aunque haya muchos
+// tokens) y como mucho 20 enlaces de subida pendientes a la vez.
+// Variables para poder bajarlas en tests.
+var (
+	uploadMaxConcurrent = 2
+	uploadMaxPending    = 20
+)
+
+var (
+	uploadMu       sync.Mutex
+	uploadInFlight int
+)
+
+func uploadAcquire() bool {
+	uploadMu.Lock()
+	defer uploadMu.Unlock()
+	if uploadInFlight >= uploadMaxConcurrent {
+		return false
+	}
+	uploadInFlight++
+	return true
+}
+
+func uploadRelease() {
+	uploadMu.Lock()
+	uploadInFlight--
+	uploadMu.Unlock()
+}
 
 func sha256Of(b []byte) []byte { sum := sha256.Sum256(b); return sum[:] }
 
@@ -101,6 +132,51 @@ func (a *app) acquirePublicBase(name string) (string, int64, error) {
 	return strings.TrimSuffix(t.URL, "/"), t.ID, nil
 }
 
+// reconcileOwnedTunnels retira tuneles temporales de enlaces que
+// ya no tienen dueno: filas secreto-N/subida-N/pregunta-N/
+// descarga-N cuyo enlace se borro, expiro o completo sin retirar
+// el tunel (p. ej. borrados viejos del panel). Un tunel con dueno
+// vivo (ownedTunnelIDs) no se toca, y los tuneles del usuario con
+// cualquier otro nombre tampoco. Se llama cada minuto y al
+// arrancar via la limpieza periodica de main.
+func (a *app) reconcileOwnedTunnels() {
+	owned := a.ownedTunnelIDs()
+	rows, err := a.store.listTunnels()
+	if err != nil {
+		return
+	}
+	for _, t := range rows {
+		// Gracia de 2 min: entre crear el tunel y registrar su
+		// dueno hay una ventana en la que parece huerfano.
+		if owned[t.ID] || a.tunnelRemoving(t.ID) || t.Created > time.Now().Unix()-120 {
+			continue
+		}
+		if isLinkTunnelName(t.Name) {
+			a.scheduleTunnelRemove(t.ID)
+		}
+	}
+}
+
+// isLinkTunnelName: nombre que acquirePublicBase da a los tuneles
+// propios de un enlace temporal (prefijo + id numerico).
+func isLinkTunnelName(name string) bool {
+	for _, prefix := range []string{"secreto-", "subida-", "pregunta-", "descarga-"} {
+		if strings.HasPrefix(name, prefix) {
+			rest := name[len(prefix):]
+			if rest == "" {
+				return false
+			}
+			for _, c := range rest {
+				if c < '0' || c > '9' {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) linkPage(w http.ResponseWriter, r *http.Request, status int, title, body string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -137,6 +213,26 @@ func (a *app) cleanupExpiredLinks() {
 			a.scheduleTunnelRemove(it.tunnel)
 		}
 	}
+	// Subidas reclamadas y atascadas (proceso muerto a mitad): si
+	// caducaron hace mas de una hora, se dan por expiradas y fuera
+	// su tunel. Una subida en curso legitima no se toca.
+	rows2, err2 := a.store.db.Query(`SELECT id,tunnel_id FROM uploads
+		WHERE status='subiendo' AND expires>0 AND expires<=?`, now-3600)
+	if err2 == nil {
+		type item struct{ id, tunnel int64 }
+		var items []item
+		for rows2.Next() {
+			var it item
+			if err := rows2.Scan(&it.id, &it.tunnel); err == nil {
+				items = append(items, it)
+			}
+		}
+		rows2.Close()
+		for _, it := range items {
+			_, _ = a.store.db.Exec(`UPDATE uploads SET status='expirado',token_hash='',tunnel_id=0 WHERE id=? AND status='subiendo'`, it.id)
+			a.scheduleTunnelRemove(it.tunnel)
+		}
+	}
 	// Descargas vencidas: fuera su tunel propio; la fila queda como
 	// historial con estado derivado por fecha.
 	rows, err := a.store.db.Query(`SELECT id,tunnel_id FROM downloads WHERE tunnel_id>0 AND expires<=?`, now)
@@ -168,6 +264,12 @@ func (a *app) toolRequestUpload(raw json.RawMessage) (string, bool) {
 		return "path destino es obligatorio", true
 	}
 	a.cleanupExpiredLinks()
+	var pendientes int
+	_ = a.store.db.QueryRow(`SELECT COUNT(*) FROM uploads WHERE status IN ('pendiente','subiendo') AND expires>?`,
+		time.Now().Unix()).Scan(&pendientes)
+	if pendientes >= uploadMaxPending {
+		return fmt.Sprintf("demasiadas subidas pendientes (%d): espera a que caduquen o se completen", pendientes), true
+	}
 	token := randToken(32)
 	expires := time.Now().Add(linkTokenTTL).Unix()
 	res, err := a.store.db.Exec(`INSERT INTO uploads(path,description,token_hash,status,expires,created)
@@ -233,8 +335,49 @@ func (a *app) uploadPage(w http.ResponseWriter, r *http.Request) {
 	a.linkPage(w, r, http.StatusOK, "Subida", body)
 }
 
+// claimUpload reclama el token de subida de forma atomica: un solo
+// UPDATE condicional pasa pendiente->subiendo y quema el token.
+// De N subidas en paralelo con el mismo enlace solo una reclama;
+// las demas reciben enlace no valido (antes todas pasaban y el
+// ultimo rename ganaba, con N temporales de 2 GiB en disco). La
+// caducidad se revalida en el propio reclamo.
+func (a *app) claimUpload(token string) (uploadRow, bool) {
+	if token == "" {
+		return uploadRow{}, false
+	}
+	var row uploadRow
+	err := a.store.db.QueryRow(`UPDATE uploads SET status='subiendo',token_hash=''
+		WHERE token_hash=? AND status='pendiente' AND expires>?
+		RETURNING id,path,description,expires,tunnel_id`,
+		hashToken(token), time.Now().Unix()).
+		Scan(&row.ID, &row.Path, &row.Description, &row.Expires, &row.TunnelID)
+	if err != nil {
+		a.cleanupExpiredLinks()
+		return uploadRow{}, false
+	}
+	row.Status = "subiendo"
+	return row, true
+}
+
+// restoreUpload devuelve el enlace a pendiente tras un fallo de
+// recepcion, si aun no caduco, para poder reintentar la subida.
+func (a *app) restoreUpload(row uploadRow, token string) {
+	_, _ = a.store.db.Exec(`UPDATE uploads SET status='pendiente',token_hash=?
+		WHERE id=? AND status='subiendo' AND expires>?`,
+		hashToken(token), row.ID, time.Now().Unix())
+}
+
 func (a *app) uploadSubmit(w http.ResponseWriter, r *http.Request) {
-	row, ok := a.uploadByToken(r.PathValue("token"))
+	// Cuota global primero: si ya hay subidas en curso, 429 sin
+	// quemar el token.
+	if !uploadAcquire() {
+		w.Header().Set("Retry-After", "30")
+		a.linkPage(w, r, http.StatusTooManyRequests, "Subida", `<h2>`+iconUpload+` Ocupado</h2><p class="muted">Ya hay subidas en curso. Espera un poco y reintenta con el mismo enlace.</p>`)
+		return
+	}
+	defer uploadRelease()
+	token := r.PathValue("token")
+	row, ok := a.claimUpload(token)
 	if !ok {
 		a.linkPage(w, r, http.StatusGone, "Subida", `<h2>`+iconUpload+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
 		return
@@ -244,10 +387,11 @@ func (a *app) uploadSubmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, uploadMaxBytes+(1<<20))
 	size, err := a.receiveUpload(r, row.Path)
 	if err != nil {
+		a.restoreUpload(row, token)
 		a.linkPage(w, r, http.StatusBadRequest, "Subida", `<h2>`+iconUpload+` Error</h2><div class="err">`+html.EscapeString(err.Error())+`</div>`)
 		return
 	}
-	_, _ = a.store.db.Exec(`UPDATE uploads SET status='guardado',token_hash='',size=?,tunnel_id=0 WHERE id=?`, size, row.ID)
+	_, _ = a.store.db.Exec(`UPDATE uploads SET status='guardado',token_hash='',size=?,tunnel_id=0 WHERE id=? AND status='subiendo'`, size, row.ID)
 	a.scheduleTunnelRemove(row.TunnelID)
 	a.linkPage(w, r, http.StatusOK, "Subida", `<h2>`+iconUpload+` Guardado</h2><p class="muted">Archivo guardado en <code>`+
 		html.EscapeString(row.Path)+`</code> (`+strconv.FormatInt(size, 10)+` bytes). Ya puedes cerrar esta pagina.</p>`)

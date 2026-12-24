@@ -36,16 +36,18 @@ func (a *app) renderAccount(w http.ResponseWriter, r *http.Request, errMsg strin
 	b.WriteString(a.pageHead(r, "Cuenta") + a.nav(r) + `<main>` +
 		`<div class="page-head"><h1>Cuenta</h1></div>`)
 	if ok {
-		b.WriteString(`<div class="ok">Contrasena cambiada. Las demas sesiones del panel se cerraron.</div>`)
+		b.WriteString(`<div class="ok">Contrasena cambiada. Se cerraron las demas sesiones, se revocaron las conexiones OAuth y los tokens MCP, y tu sesion actual se renovo. Los clientes MCP tendran que autorizarse de nuevo.</div>`)
 	}
 	b.WriteString(`<div class="card"><h2>` + html.EscapeString(user) + `</h2>` +
-		`<p class="muted">Al cambiar la contrasena se cierran las demas sesiones del panel. ` +
+		`<p class="muted">Al cambiar la contrasena se cierran las demas sesiones del panel, ` +
+		`se revocan todas las conexiones OAuth y tokens MCP (un token robado deja de valer) ` +
+		`y tu sesion actual se renueva con una cookie nueva. Los clientes MCP tendran que autorizarse de nuevo. ` +
 		`Los secretos permanentes ya no dependen de la contrasena; si queda alguno viejo sin migrar, ` +
 		`se migra en el mismo acto y si no se puede descifrar con la actual, el cambio se cancela.</p>` +
 		`<button class="btn" type="button" data-open-modal="modal-password">` + iconKey + `Cambiar contrasena</button></div>`)
 	form := `<form method="post" action="/account/password" data-confirm-submit` +
 		` data-confirm-title="Cambiar contrasena"` +
-		` data-confirm-text="Se cambiara tu contrasena y se cerraran las demas sesiones del panel. Los secretos permanentes ya no dependen de la contrasena; los viejos sin migrar se migran en el mismo acto."` +
+		` data-confirm-text="Se cambiara tu contrasena, se cerraran las demas sesiones, se revocaran todas las conexiones OAuth y tokens MCP y tu sesion se renovara. Los clientes MCP tendran que autorizarse de nuevo. Los secretos permanentes ya no dependen de la contrasena; los viejos sin migrar se migran en el mismo acto."` +
 		` data-confirm-label="Cambiar" data-confirm-class="">` +
 		`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">`
 	if errMsg != "" {
@@ -63,8 +65,11 @@ func (a *app) renderAccount(w http.ResponseWriter, r *http.Request, errMsg strin
 }
 
 // changePassword verifica la actual (con el rate limit de login),
-// valida la nueva, migra permanentes viejos si quedan y cierra las
-// demas sesiones. La sesion actual sigue viva.
+// valida la nueva, migra permanentes viejos si quedan y revoca TODO
+// lo demas en la misma transaccion: las demas sesiones, las
+// conexiones OAuth (tokens, codigos y autorizacion) y los tokens
+// MCP del panel. La sesion actual se rota: cookie nueva y la vieja
+// deja de valer, para que una cookie robada tampoco sobreviva.
 func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	userID, user, ok := a.store.sessionUserInfo(a.sessionToken(r))
 	if !ok {
@@ -177,9 +182,31 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Cerrar las demas sesiones; la actual sigue.
-	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=? AND token_hash<>?`,
-		userID, hashToken(a.sessionToken(r))); err != nil {
+	// Revocar todo lo emitido antes del cambio y rotar la sesion
+	// actual, atomico con el cambio de contrasena: si algo falla,
+	// nada cambia. OAuth/MCP no cuelgan de user_id (cuenta unica):
+	// se revoca todo.
+	nuevaSesion := randToken(32)
+	for _, q := range []string{
+		`DELETE FROM sessions WHERE user_id=?`,
+		`DELETE FROM oauth_tokens`,
+		`DELETE FROM oauth_codes`,
+		`UPDATE oauth_clients SET authorized=0`,
+		`DELETE FROM mcp_tokens`,
+	} {
+		var err error
+		if strings.Contains(q, "?") {
+			_, err = tx.Exec(q, userID)
+		} else {
+			_, err = tx.Exec(q)
+		}
+		if err != nil {
+			fail(http.StatusInternalServerError, "Error interno al aplicar el cambio.")
+			return
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO sessions(token_hash,user_id,expires) VALUES(?,?,?)`,
+		hashToken(nuevaSesion), userID, time.Now().Add(7*24*time.Hour).Unix()); err != nil {
 		fail(http.StatusInternalServerError, "Error interno al aplicar el cambio.")
 		return
 	}
@@ -190,6 +217,11 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	a.secretsMu.Lock()
 	a.permKey = nil // ya no hace falta clave de contrasena
 	a.secretsMu.Unlock()
-	log.Printf("contrasena cambiada usuario=%q secretos_migrados=%d", user, len(recifrados))
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: nuevaSesion, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: a.secureCookie(r), MaxAge: 7 * 24 * 3600,
+	})
+	log.Printf("contrasena cambiada usuario=%q secretos_migrados=%d sesiones_oauth_mcp_revocados", user, len(recifrados))
 	http.Redirect(w, r, "/account?ok=1", http.StatusSeeOther)
 }

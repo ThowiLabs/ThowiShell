@@ -5,6 +5,14 @@ package main
 // reiniciar ThowiShell los tuneles marcados activos se relanzan solos y
 // recuperan la misma URL (el servidor la deriva del nombre de proxy).
 // Detener conserva la fila para reactivar; eliminar la borra.
+//
+// Seguridad: la URL publica NO lleva la proteccion del panel: quien
+// la tenga entra al servicio publicado tal cual, y el trafico HTTP
+// pasa en claro por el relay de Gradio/Hugging Face, que puede
+// leerlo y modificarlo (el TLS es solo hasta el relay). Por eso los
+// puertos sensibles se deniegan y los tuneles nuevos caducan por
+// defecto (TUNNEL_TTL_HOURS, 24 h; 0 = sin caducidad, solo si se
+// pide expresamente).
 
 import (
 	"context"
@@ -28,9 +36,42 @@ type tunnelRow struct {
 	URL     string `json:"url"`
 	Desired bool   `json:"-"`
 	Created int64  `json:"created"`
+	Expires int64  `json:"expires"` // 0 = sin caducidad
 	Status  string `json:"status"`
 	Error   string `json:"error,omitempty"`
 }
+
+// sensitiveTunnelPorts: servicios que nunca deben salir a internet
+// por un tunel sin auth anadida (SSH, bases de datos, Docker,
+// escritorio remoto, paneles de administracion...). El puerto
+// propio de ThowiShell se exceptua: su panel ya pide login.
+var sensitiveTunnelPorts = map[int]string{
+	21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP", 53: "DNS",
+	111: "RPC", 135: "RPC Windows", 139: "NetBIOS", 389: "LDAP",
+	445: "SMB", 465: "SMTPS", 587: "SMTP", 636: "LDAPS",
+	993: "IMAPS", 995: "POP3S", 1080: "proxy SOCKS",
+	1433: "SQL Server", 1521: "Oracle", 2049: "NFS",
+	2375: "Docker sin TLS", 2376: "Docker", 3306: "MySQL",
+	3389: "RDP", 5432: "PostgreSQL", 5900: "VNC",
+	5985: "WinRM", 5986: "WinRM TLS", 6379: "Redis",
+	7001: "WebLogic", 8009: "AJP", 9000: "panel/admin",
+	9090: "panel/admin", 9200: "Elasticsearch",
+	11211: "memcached", 15672: "RabbitMQ admin",
+	27017: "MongoDB",
+}
+
+// tunnelPortDenied devuelve el motivo si el puerto es sensible.
+func (m *tunnelManager) tunnelPortDenied(port int) string {
+	if port == m.ownPort && port != 0 {
+		return ""
+	}
+	if svc, ok := sensitiveTunnelPorts[port]; ok {
+		return svc
+	}
+	return ""
+}
+
+const tunnelMaxTTLHours = 24 * 30 // tope de caducidad configurable
 
 type liveTunnel struct {
 	cancel context.CancelFunc
@@ -44,15 +85,27 @@ type tunnelManager struct {
 	store *store
 	mu    sync.Mutex
 	live  map[int64]*liveTunnel
+	// ownPort: puerto de ThowiShell (exceptuado de sensibles).
+	// defaultTTL: caducidad de tuneles nuevos sin ttl explicito
+	// (0 = sin caducidad). Lo fija la config; 24 h por defecto.
+	ownPort    int
+	defaultTTL time.Duration
 }
 
 func newTunnelManager(st *store) *tunnelManager {
-	return &tunnelManager{store: st, live: map[int64]*liveTunnel{}}
+	return &tunnelManager{store: st, live: map[int64]*liveTunnel{}, defaultTTL: 24 * time.Hour}
 }
 
 func (a *app) tm() *tunnelManager {
 	if a.tunnels == nil {
 		a.tunnels = newTunnelManager(a.store)
+		a.tunnels.ownPort = a.cfg.Port
+		// Solo un valor positivo pisa el defecto: el 0 explicito
+		// (sin caducidad) lo aplica main al crear el manager, y
+		// un cfg sin cargar (tests) conserva las 24 h.
+		if a.cfg.TunnelTTLHours > 0 {
+			a.tunnels.defaultTTL = time.Duration(a.cfg.TunnelTTLHours) * time.Hour
+		}
 	}
 	return a.tunnels
 }
@@ -60,8 +113,12 @@ func (a *app) tm() *tunnelManager {
 // --- persistencia ---
 
 func (s *store) insertTunnel(name string, port int, proxy string) (int64, error) {
-	res, err := s.db.Exec(`INSERT INTO tunnels(name,port,proxy,desired,created) VALUES(?,?,?,1,?)`,
-		name, port, proxy, time.Now().Unix())
+	return s.insertTunnelExpires(name, port, proxy, 0)
+}
+
+func (s *store) insertTunnelExpires(name string, port int, proxy string, expires int64) (int64, error) {
+	res, err := s.db.Exec(`INSERT INTO tunnels(name,port,proxy,desired,created,expires) VALUES(?,?,?,1,?,?)`,
+		name, port, proxy, time.Now().Unix(), expires)
 	if err != nil {
 		return 0, err
 	}
@@ -69,7 +126,7 @@ func (s *store) insertTunnel(name string, port int, proxy string) (int64, error)
 }
 
 func (s *store) listTunnels() ([]tunnelRow, error) {
-	rows, err := s.db.Query(`SELECT id,name,port,proxy,url,desired,created FROM tunnels ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id,name,port,proxy,url,desired,created,expires FROM tunnels ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +135,7 @@ func (s *store) listTunnels() ([]tunnelRow, error) {
 	for rows.Next() {
 		var t tunnelRow
 		var desired int
-		if err := rows.Scan(&t.ID, &t.Name, &t.Port, &t.Proxy, &t.URL, &desired, &t.Created); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Port, &t.Proxy, &t.URL, &desired, &t.Created, &t.Expires); err != nil {
 			return nil, err
 		}
 		t.Desired = desired == 1
@@ -90,8 +147,8 @@ func (s *store) listTunnels() ([]tunnelRow, error) {
 func (s *store) tunnelByID(id int64) (tunnelRow, error) {
 	var t tunnelRow
 	var desired int
-	err := s.db.QueryRow(`SELECT id,name,port,proxy,url,desired,created FROM tunnels WHERE id=?`, id).
-		Scan(&t.ID, &t.Name, &t.Port, &t.Proxy, &t.URL, &desired, &t.Created)
+	err := s.db.QueryRow(`SELECT id,name,port,proxy,url,desired,created,expires FROM tunnels WHERE id=?`, id).
+		Scan(&t.ID, &t.Name, &t.Port, &t.Proxy, &t.URL, &desired, &t.Created, &t.Expires)
 	t.Desired = desired == 1
 	return t, err
 }
@@ -126,9 +183,23 @@ func checkLocalPort(port int) error {
 	return nil
 }
 
-// create valida el puerto local, guarda la fila y espera la URL publica.
-// Si Gradio falla, la fila queda detenida para poder reactivarla.
+// create crea con la caducidad por defecto de la config.
 func (m *tunnelManager) create(name string, port int) (tunnelRow, error) {
+	return m.createTTL(name, port, -1)
+}
+
+// createTTL valida el puerto (sensible = denegado, local = debe
+// responder), guarda la fila con su caducidad y espera la URL
+// publica. ttlHours: -1 = defecto de la config, 0 = sin caducidad
+// (solo explicito), >0 = horas (tope tunnelMaxTTLHours). Si Gradio
+// falla, la fila queda detenida para poder reactivarla.
+func (m *tunnelManager) createTTL(name string, port, ttlHours int) (tunnelRow, error) {
+	if svc := m.tunnelPortDenied(port); svc != "" {
+		return tunnelRow{}, fmt.Errorf("puerto %d (%s) denegado: es un servicio sensible y el tunel lo expondria a internet sin autenticacion anadida, con el trafico legible por el relay de Gradio", port, svc)
+	}
+	if ttlHours < -1 || ttlHours > tunnelMaxTTLHours {
+		return tunnelRow{}, fmt.Errorf("ttl_hours fuera de rango (0-%d, 0 = sin caducidad)", tunnelMaxTTLHours)
+	}
 	if err := checkLocalPort(port); err != nil {
 		return tunnelRow{}, err
 	}
@@ -139,7 +210,15 @@ func (m *tunnelManager) create(name string, port int) (tunnelRow, error) {
 	if strings.TrimSpace(name) == "" {
 		name = fmt.Sprintf("puerto %d", port)
 	}
-	id, err := m.store.insertTunnel(name, port, proxy)
+	ttl := m.defaultTTL
+	if ttlHours >= 0 {
+		ttl = time.Duration(ttlHours) * time.Hour
+	}
+	var expires int64
+	if ttl > 0 {
+		expires = time.Now().Add(ttl).Unix()
+	}
+	id, err := m.store.insertTunnelExpires(name, port, proxy, expires)
 	if err != nil {
 		return tunnelRow{}, err
 	}
@@ -155,12 +234,25 @@ func (m *tunnelManager) create(name string, port int) (tunnelRow, error) {
 // start lanza (o relanza) el tunel. Con wait espera la primera URL o el
 // primer error; sin wait reintenta en segundo plano con backoff.
 func (m *tunnelManager) start(row tunnelRow, wait bool) error {
+	if svc := m.tunnelPortDenied(row.Port); svc != "" {
+		m.store.setTunnelDesired(row.ID, false)
+		return fmt.Errorf("puerto %d (%s) denegado: servicio sensible, no se expone por tunel", row.Port, svc)
+	}
+	if row.Expires > 0 && row.Expires <= time.Now().Unix() {
+		m.store.setTunnelDesired(row.ID, false)
+		return errors.New("tunel caducado: eliminalo y crea uno nuevo si lo sigues necesitando")
+	}
 	m.mu.Lock()
 	if _, ok := m.live[row.ID]; ok {
 		m.mu.Unlock()
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	if row.Expires > 0 {
+		// Al caducar, el contexto corta la sesion y loop marca el
+		// tunel detenido (desired=0): no resucita al reiniciar.
+		ctx, cancel = context.WithDeadline(context.Background(), time.Unix(row.Expires, 0))
+	}
 	live := &liveTunnel{cancel: cancel, done: make(chan struct{})}
 	m.live[row.ID] = live
 	m.mu.Unlock()
@@ -187,6 +279,19 @@ func (m *tunnelManager) start(row tunnelRow, wait bool) error {
 // mismo nombre de proxy, para recuperar la misma URL tras un corte.
 func (m *tunnelManager) loop(ctx context.Context, row tunnelRow, live *liveTunnel, ready chan<- string, firstErr chan<- error) {
 	defer close(live.done)
+	defer func() {
+		// Salida por caducidad (no por stop, que ya quito el live):
+		// fuera del mapa y desired=0 para que no relance al arrancar.
+		if row.Expires > 0 && time.Now().Unix() >= row.Expires {
+			m.store.setTunnelDesired(row.ID, false)
+			log.Printf("tunel %d (puerto %d) caducado y detenido", row.ID, row.Port)
+		}
+		m.mu.Lock()
+		if m.live[row.ID] == live {
+			delete(m.live, row.ID)
+		}
+		m.mu.Unlock()
+	}()
 	local := net.JoinHostPort("127.0.0.1", strconv.Itoa(row.Port))
 	delay := time.Second
 	for attempt := 0; ctx.Err() == nil; attempt++ {
@@ -254,6 +359,22 @@ func (m *tunnelManager) remove(id int64) {
 	m.store.deleteTunnel(id)
 }
 
+// expireDue detiene los tuneles vivos ya caducados (red de
+// seguridad si el contexto no corto la sesion). Se llama cada
+// minuto desde main.
+func (m *tunnelManager) expireDue() {
+	rows, err := m.store.listTunnels()
+	if err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	for _, row := range rows {
+		if row.Expires > 0 && row.Expires <= now {
+			m.stop(row.ID, false)
+		}
+	}
+}
+
 // relaunch relanza al arrancar los tuneles marcados activos.
 func (m *tunnelManager) relaunch() {
 	rows, err := m.store.listTunnels()
@@ -281,6 +402,10 @@ func (m *tunnelManager) closeAll() {
 }
 
 func (m *tunnelManager) decorate(row tunnelRow) tunnelRow {
+	if row.Expires > 0 && row.Expires <= time.Now().Unix() {
+		row.Status = "caducado"
+		return row
+	}
 	m.mu.Lock()
 	live := m.live[row.ID]
 	m.mu.Unlock()
@@ -337,16 +462,26 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}
+	b.WriteString(`<div class="card muted">La URL publica no lleva la proteccion del panel: quien la tenga entra al servicio publicado tal cual. ` +
+		`El trafico HTTP pasa en claro por el relay de Gradio/Hugging Face, que puede leerlo y modificarlo. ` +
+		`No publiques servicios sin su propia autenticacion; los puertos sensibles (SSH, bases de datos, Docker...) estan denegados y los tuneles caducan.</div>`)
 	b.WriteString(modalHTML("modal-tunel", "Crear tunel", openCreate,
 		`<form method="post" action="/tunnels">`+
 			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
+			`<p class="muted">Quien tenga la URL entrara al servicio sin pasar por el login, y el relay de Gradio puede leer el trafico HTTP. Solo servicios con su propia autenticacion.</p>`+
 			`<label>Puerto local</label><input name="port" type="number" min="1" max="65535" placeholder="3000" value="`+html.EscapeString(r.FormValue("port"))+`" required>`+
 			`<label>Nombre</label><input name="name" placeholder="opcional" value="`+html.EscapeString(r.FormValue("name"))+`">`+
+			`<label>Caducidad</label><select name="ttl_hours">`+
+			`<option value="">Por defecto (`+a.tunnelDefaultTTLLabel()+`)</option>`+
+			`<option value="1">1 hora</option><option value="6">6 horas</option>`+
+			`<option value="24">24 horas</option><option value="72">3 dias</option>`+
+			`<option value="168">7 dias</option><option value="720">30 dias</option>`+
+			`<option value="0">Sin caducidad (no recomendado)</option></select>`+
 			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
 			`<button class="btn" type="submit">`+iconPlus+`Crear tunel</button></div></form>`))
 	tunnels := a.tm().list()
 	if len(tunnels) > 0 {
-		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Puerto</th><th>URL publica</th><th>Estado</th><th></th></tr>`)
+		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Puerto</th><th>URL publica</th><th>Estado</th><th>Caduca</th><th></th></tr>`)
 		for _, t := range tunnels {
 			urlCell := "—"
 			if t.URL != "" {
@@ -358,7 +493,7 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 			}
 			action := "stop"
 			actionIcon, actionTitle := iconStop, "Detener"
-			if t.Status == "detenido" {
+			if t.Status == "detenido" || t.Status == "caducado" {
 				action, actionIcon, actionTitle = "start", iconPlay, "Activar"
 			}
 			id := strconv.FormatInt(t.ID, 10)
@@ -370,8 +505,12 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 					"Se detendra el tunel \u00ab"+t.Name+"\u00bb y su URL dejara de responder. Podras reactivarlo despues.",
 					"Detener", iconStop, "ghost") + " "
 			}
+			caduca := "sin caducidad"
+			if t.Expires > 0 {
+				caduca = fmtFecha(t.Expires)
+			}
 			b.WriteString(`<tr><td>` + html.EscapeString(t.Name) + `</td><td>` + strconv.Itoa(t.Port) +
-				`</td><td>` + urlCell + `</td><td>` + html.EscapeString(status) + `</td>` +
+				`</td><td>` + urlCell + `</td><td>` + html.EscapeString(status) + `</td><td>` + caduca + `</td>` +
 				`<td style="text-align:right;white-space:nowrap">` + actionBtn +
 				confirmButton("/tunnels/"+id+"/delete", "Eliminar tunel",
 					"Se eliminara el tunel \u00ab"+t.Name+"\u00bb y su URL dejara de responder. No se puede recuperar.",
@@ -385,6 +524,15 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 	_, _ = w.Write([]byte(b.String()))
 }
 
+// tunnelDefaultTTLLabel: texto de la caducidad por defecto.
+func (a *app) tunnelDefaultTTLLabel() string {
+	ttl := a.tm().defaultTTL
+	if ttl <= 0 {
+		return "sin caducidad"
+	}
+	return strconv.Itoa(int(ttl.Hours())) + " h"
+}
+
 func (a *app) createTunnel(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.Atoi(strings.TrimSpace(r.FormValue("port")))
 	if err != nil {
@@ -392,7 +540,17 @@ func (a *app) createTunnel(w http.ResponseWriter, r *http.Request) {
 		a.renderTunnels(w, r, "Puerto invalido.", true)
 		return
 	}
-	if _, err := a.tm().create(strings.TrimSpace(r.FormValue("name")), port); err != nil {
+	ttlHours := -1
+	if v := strings.TrimSpace(r.FormValue("ttl_hours")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			a.renderTunnels(w, r, "Caducidad invalida.", true)
+			return
+		}
+		ttlHours = n
+	}
+	if _, err := a.tm().createTTL(strings.TrimSpace(r.FormValue("name")), port, ttlHours); err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		a.renderTunnels(w, r, err.Error(), true)
 		return

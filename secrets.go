@@ -292,8 +292,31 @@ func decryptSecret(key []byte, ciphertext, nonce string) (string, error) {
 	return string(plain), nil
 }
 
+// purgeExpiredSecrets borra temporales vencidos y retira su tunel
+// de llenado si quedara alguno (ningun borrado de secreto puede
+// dejar un tunel publico huerfano).
 func (a *app) purgeExpiredSecrets() {
-	_, _ = a.store.db.Exec(`DELETE FROM secrets WHERE kind='temporal' AND expires>0 AND expires<=?`, time.Now().Unix())
+	rows, err := a.store.db.Query(`SELECT id,fill_tunnel_id FROM secrets
+		WHERE kind='temporal' AND expires>0 AND expires<=?`, time.Now().Unix())
+	if err != nil {
+		return
+	}
+	type item struct{ id, tunnel int64 }
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.tunnel); err == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	for _, it := range items {
+		if res, err := a.store.db.Exec(`DELETE FROM secrets WHERE id=?`, it.id); err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				a.scheduleTunnelRemove(it.tunnel)
+			}
+		}
+	}
 }
 
 func clampTTL(hours int) int {
@@ -471,6 +494,24 @@ func (a *app) deleteSecret(name string) bool {
 	var fillTunnel int64
 	_ = a.store.db.QueryRow(`SELECT fill_tunnel_id FROM secrets WHERE name=?`, name).Scan(&fillTunnel)
 	res, err := a.store.db.Exec(`DELETE FROM secrets WHERE name=?`, name)
+	if err != nil {
+		return false
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		a.scheduleTunnelRemove(fillTunnel)
+	}
+	return n > 0
+}
+
+// deleteSecretByID es el borrado del panel: mismo camino que
+// deleteSecret, retirando el tunel temporal de llenado. Antes el
+// handler borraba la fila a pelo y el tunel quedaba publico y
+// huerfano para siempre.
+func (a *app) deleteSecretByID(id int64) bool {
+	var fillTunnel int64
+	_ = a.store.db.QueryRow(`SELECT fill_tunnel_id FROM secrets WHERE id=?`, id).Scan(&fillTunnel)
+	res, err := a.store.db.Exec(`DELETE FROM secrets WHERE id=?`, id)
 	if err != nil {
 		return false
 	}
@@ -739,7 +780,7 @@ func (a *app) noteSecretHandler(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) deleteSecretHandler(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	_, _ = a.store.db.Exec(`DELETE FROM secrets WHERE id=?`, id)
+	a.deleteSecretByID(id) // retira tambien su tunel de llenado
 	http.Redirect(w, r, "/secrets", http.StatusSeeOther)
 }
 
@@ -838,14 +879,36 @@ func (a *app) secretByFillToken(token string) (secretRow, int64, bool) {
 	return row, fillExpires, true
 }
 
-// fillSecret guarda el valor desde la URL: un solo uso, el token se
-// invalida en el mismo UPDATE de saveSecretMode.
+// fillSecret guarda el valor desde la URL: un solo uso ATOMICO.
+// Primero se reclama el token con un UPDATE condicional (solo una
+// peticion concurrente lo consigue; las demas ven enlace no valido)
+// y despues se guarda. Si guardar falla (nombre en uso...), el
+// token se restaura para poder corregir y reintentar.
 func (a *app) fillSecret(token, name, value string) (secretRow, error) {
-	row, _, ok := a.secretByFillToken(token)
+	row, fillExpires, ok := a.secretByFillToken(token)
 	if !ok {
 		return secretRow{}, fmt.Errorf("enlace no valido o expirado")
 	}
+	if !validSecretName(name) {
+		return secretRow{}, fmt.Errorf("nombre invalido: usa letras, numeros y _ sin empezar por numero")
+	}
+	if value == "" {
+		return secretRow{}, fmt.Errorf("el valor es obligatorio")
+	}
+	res, err := a.store.db.Exec(`UPDATE secrets SET fill_token_hash='',fill_expires=0
+		WHERE id=? AND fill_token_hash=? AND status='pendiente' AND fill_expires>?`,
+		row.ID, hashToken(token), time.Now().Unix())
+	if err != nil {
+		return secretRow{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return secretRow{}, fmt.Errorf("enlace no valido o expirado")
+	}
 	if err := a.saveSecretMode(row.ID, name, row.Kind, row.Description, value, nil, true); err != nil {
+		// Restaurar el token: el enlace sigue vivo para reintentar.
+		_, _ = a.store.db.Exec(`UPDATE secrets SET fill_token_hash=?,fill_expires=?
+			WHERE id=? AND status='pendiente' AND fill_token_hash=''`,
+			hashToken(token), fillExpires, row.ID)
 		return secretRow{}, err
 	}
 	row.Name = name

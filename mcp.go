@@ -155,9 +155,9 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "system_info", "description": "Hostname, SO/arquitectura, CPU, RAM, disco raiz y uptime.",
 			"inputSchema": obj(map[string]any{})},
-		{"name": "tunnel_create", "description": "Publica un puerto local con un tunel Gradio y devuelve su URL publica gradio.live. El servicio local debe estar escuchando ya.",
-			"inputSchema": obj(map[string]any{"port": num, "name": str}, "port")},
-		{"name": "tunnel_list", "description": "Lista los tuneles Gradio con id, puerto, URL publica y estado.",
+		{"name": "tunnel_create", "description": "Publica un puerto local con un tunel Gradio y devuelve su URL publica gradio.live. El servicio local debe estar escuchando ya. AVISO: la URL no lleva autenticacion anadida (quien la tenga entra al servicio) y el trafico HTTP pasa legible por el relay de Gradio; los puertos sensibles (SSH, bases de datos, Docker...) se deniegan. ttl_hours: caducidad del tunel (defecto 24 h o TUNNEL_TTL_HOURS; 0 = sin caducidad, solo si el usuario lo pide; maximo 720).",
+			"inputSchema": obj(map[string]any{"port": num, "name": str, "ttl_hours": num}, "port")},
+		{"name": "tunnel_list", "description": "Lista los tuneles Gradio con id, puerto, URL publica, estado y caducidad (expires, 0 = sin caducidad).",
 			"inputSchema": obj(map[string]any{})},
 		{"name": "tunnel_stop", "description": "Detiene un tunel Gradio por id. La fila se conserva y puede reactivarse desde el panel.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
@@ -363,13 +363,18 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		return text(a.toolDownloadRevoke(raw))
 	case "tunnel_create":
 		var args struct {
-			Port int    `json:"port"`
-			Name string `json:"name"`
+			Port     int    `json:"port"`
+			Name     string `json:"name"`
+			TTLHours *int   `json:"ttl_hours"`
 		}
 		if err := json.Unmarshal(raw, &args); err != nil || args.Port == 0 {
 			return text("port es obligatorio", true)
 		}
-		row, err := a.tm().create(args.Name, args.Port)
+		ttlHours := -1
+		if args.TTLHours != nil {
+			ttlHours = *args.TTLHours
+		}
+		row, err := a.tm().createTTL(args.Name, args.Port, ttlHours)
 		if err != nil {
 			return text(err.Error(), true)
 		}

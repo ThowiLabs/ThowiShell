@@ -151,14 +151,25 @@ func (a *app) renameConnection(w http.ResponseWriter, r *http.Request) {
 }
 
 // revokeConnection elimina la conexion: borra access/refresh tokens
-// y codigos pendientes, y la marca no autorizada. El registro del
-// cliente queda para que una reconexion pase por autorizacion.
+// y codigos pendientes, y la marca no autorizada, todo en una
+// transaccion. Sin ella, un canje de codigo/refresh en carrera
+// podia emitir tokens despues del borrado y resucitar la conexion;
+// ahora el canje verifica authorized dentro de su transaccion y
+// una de las dos gana entera. El registro del cliente queda para
+// que una reconexion pase por autorizacion.
 func (a *app) revokeConnection(w http.ResponseWriter, r *http.Request) {
 	clientID := r.FormValue("client_id")
 	if clientID != "" {
-		_, _ = a.store.db.Exec(`DELETE FROM oauth_tokens WHERE client_id=?`, clientID)
-		_, _ = a.store.db.Exec(`DELETE FROM oauth_codes WHERE client_id=?`, clientID)
-		_, _ = a.store.db.Exec(`UPDATE oauth_clients SET authorized=0 WHERE client_id=?`, clientID)
+		tx, err := a.store.db.Begin()
+		if err == nil {
+			defer tx.Rollback()
+			_, err1 := tx.Exec(`DELETE FROM oauth_tokens WHERE client_id=?`, clientID)
+			_, err2 := tx.Exec(`DELETE FROM oauth_codes WHERE client_id=?`, clientID)
+			_, err3 := tx.Exec(`UPDATE oauth_clients SET authorized=0 WHERE client_id=?`, clientID)
+			if err1 == nil && err2 == nil && err3 == nil {
+				_ = tx.Commit()
+			}
+		}
 	}
 	http.Redirect(w, r, "/connections", http.StatusSeeOther)
 }

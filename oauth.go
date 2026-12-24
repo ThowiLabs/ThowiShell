@@ -436,10 +436,23 @@ func (a *app) oauthAuthorizePage(w http.ResponseWriter, r *http.Request) {
 // conexion editable (prellenado con el ya guardado o el del cliente)
 // y los botones Autorizar/Denegar. values conserva los parametros
 // OAuth al re-renderizar tras un nombre invalido.
+//
+// El nombre del cliente lo declara el propio cliente (registro
+// dinamico o su documento CIMD): NO esta verificado y cualquiera
+// puede llamarse como otro. Por eso la pantalla muestra tambien a
+// donde ira el codigo (host del redirect_uri) y el client_id, que
+// es lo que hay que comprobar antes de dar acceso total.
 func (a *app) renderAuthorize(w http.ResponseWriter, r *http.Request, client oauthClient, values url.Values, errMsg string, status int) {
 	name := client.Name
 	if name == "" {
 		name = client.ID
+	}
+	redirectHost := ""
+	if u, err := url.Parse(values.Get("redirect_uri")); err == nil {
+		redirectHost = u.Host
+	}
+	if redirectHost == "" {
+		redirectHost = values.Get("redirect_uri")
 	}
 	connName := values.Get("connection_name")
 	if connName == "" && errMsg == "" {
@@ -459,6 +472,10 @@ func (a *app) renderAuthorize(w http.ResponseWriter, r *http.Request, client oau
 	body := a.publicPage(r, "Autorizar",
 		`<h2>Autorizar a `+html.EscapeString(name)+`</h2>`+
 			`<p class="muted">Tendra acceso total a esta maquina con los privilegios del proceso: terminal, archivos y comandos.</p>`+
+			`<p class="muted">El nombre «`+html.EscapeString(name)+`» lo declara el cliente y <strong>no esta verificado</strong>: `+
+			`cualquiera puede registrarse con el nombre de otro. Comprueba el destino antes de autorizar.</p>`+
+			`<p class="muted">El codigo de acceso se enviara a: <strong>`+html.EscapeString(redirectHost)+`</strong><br>`+
+			`client_id: <code>`+html.EscapeString(client.ID)+`</code></p>`+
 			errHTML+
 			`<form method="post" action="/oauth/authorize">`+hidden+
 			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
@@ -511,15 +528,33 @@ func (a *app) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 			"Ponle un nombre a la conexion (maximo 80 caracteres).", http.StatusBadRequest)
 		return
 	}
-	if _, err := a.store.db.Exec(`UPDATE oauth_clients SET conn_name=?, authorized=? WHERE client_id=?`,
-		connName, time.Now().Unix(), client.ID); err != nil {
+	// Marcar autorizado y emitir el codigo en una transaccion: una
+	// revocacion concurrente no puede dejar codigo vivo de una
+	// conexion ya revocada (o revoca despues y lo borra, o el
+	// usuario autorizo despues de revocar y es una conexion nueva).
+	code := randToken(32)
+	tx, err := a.store.db.Begin()
+	if err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
-	code := randToken(32)
-	_, err := a.store.db.Exec(`INSERT INTO oauth_codes(code_hash,client_id,redirect_uri,challenge,expires) VALUES(?,?,?,?,?)`,
-		hashToken(code), client.ID, redirect, r.Form.Get("code_challenge"), time.Now().Add(5*time.Minute).Unix())
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE oauth_clients SET conn_name=?, authorized=? WHERE client_id=?`,
+		connName, time.Now().Unix(), client.ID)
 	if err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		http.Error(w, "cliente no registrado", http.StatusBadRequest)
+		return
+	}
+	if _, err := tx.Exec(`INSERT INTO oauth_codes(code_hash,client_id,redirect_uri,challenge,expires) VALUES(?,?,?,?,?)`,
+		hashToken(code), client.ID, redirect, r.Form.Get("code_challenge"), time.Now().Add(5*time.Minute).Unix()); err != nil {
+		http.Error(w, "error interno", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return
 	}
@@ -528,67 +563,138 @@ func (a *app) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, u.String(), http.StatusSeeOther)
 }
 
-func (a *app) issueTokens(w http.ResponseWriter, clientID string) {
-	access := "ts_" + randToken(32)
-	refresh := "tsr_" + randToken(32)
-	now := time.Now()
-	_, err1 := a.store.db.Exec(`INSERT INTO oauth_tokens(token_hash,kind,client_id,expires) VALUES(?,?,?,?)`,
-		hashToken(access), "access", clientID, now.Add(time.Hour).Unix())
-	_, err2 := a.store.db.Exec(`INSERT INTO oauth_tokens(token_hash,kind,client_id,expires) VALUES(?,?,?,?)`,
-		hashToken(refresh), "refresh", clientID, now.Add(30*24*time.Hour).Unix())
-	if err1 != nil || err2 != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
-		return
+// issueTokensTx inserta access+refresh dentro de la transaccion del
+// llamador, solo si el cliente sigue autorizado en ese instante: una
+// revocacion (o cambio de contrasena) concurrente no puede resucitar
+// tokens despues de borrarlos. Devuelve ok=false si ya no esta
+// autorizado.
+func issueTokensTx(tx *sql.Tx, clientID string) (access, refresh string, ok bool, err error) {
+	var authorized int64
+	if err := tx.QueryRow(`SELECT authorized FROM oauth_clients WHERE client_id=?`, clientID).Scan(&authorized); err != nil {
+		if err == sql.ErrNoRows {
+			return "", "", false, nil
+		}
+		return "", "", false, err
 	}
+	if authorized <= 0 {
+		return "", "", false, nil
+	}
+	access = "ts_" + randToken(32)
+	refresh = "tsr_" + randToken(32)
+	now := time.Now()
+	if _, err := tx.Exec(`INSERT INTO oauth_tokens(token_hash,kind,client_id,expires) VALUES(?,?,?,?)`,
+		hashToken(access), "access", clientID, now.Add(time.Hour).Unix()); err != nil {
+		return "", "", false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO oauth_tokens(token_hash,kind,client_id,expires) VALUES(?,?,?,?)`,
+		hashToken(refresh), "refresh", clientID, now.Add(30*24*time.Hour).Unix()); err != nil {
+		return "", "", false, err
+	}
+	return access, refresh, true, nil
+}
+
+func writeTokens(w http.ResponseWriter, access, refresh string) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_token": access, "token_type": "Bearer", "expires_in": 3600,
 		"refresh_token": refresh, "scope": "root",
 	})
 }
 
+// oauthToken consume el codigo/refresh y emite los tokens en UNA
+// transaccion. El consumo es un DELETE ... RETURNING: de N peticiones
+// en paralelo con el mismo codigo/refresh solo una obtiene la fila y
+// las demas reciben invalid_grant (antes todas leian, todas borraban
+// y todas emitian: duplicacion de tokens). La emision verifica
+// ademas que el cliente sigue autorizado dentro de la misma
+// transaccion, asi revocar en carrera no resucita la conexion.
 func (a *app) oauthToken(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
+	invalid := func() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+	}
 	switch r.Form.Get("grant_type") {
 	case "authorization_code":
-		code := r.Form.Get("code")
-		var clientID, redirect, challenge string
-		var expires int64
-		err := a.store.db.QueryRow(`SELECT client_id,redirect_uri,challenge,expires FROM oauth_codes WHERE code_hash=?`,
-			hashToken(code)).Scan(&clientID, &redirect, &challenge, &expires)
-		if err == sql.ErrNoRows || time.Now().Unix() > expires {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+		tx, err := a.store.db.Begin()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 			return
 		}
-		// El codigo es de un solo uso, falle o no la comprobacion.
-		_, _ = a.store.db.Exec(`DELETE FROM oauth_codes WHERE code_hash=?`, hashToken(code))
+		defer tx.Rollback()
+		// Un solo uso atomico, falle o no la comprobacion posterior:
+		// quien no obtiene la fila ya no tiene codigo.
+		var clientID, redirect, challenge string
+		var expires int64
+		err = tx.QueryRow(`DELETE FROM oauth_codes WHERE code_hash=? RETURNING client_id,redirect_uri,challenge,expires`,
+			hashToken(r.Form.Get("code"))).Scan(&clientID, &redirect, &challenge, &expires)
+		if err != nil || time.Now().Unix() > expires {
+			_ = tx.Commit() // el borrado de un codigo vencido tambien vale
+			invalid()
+			return
+		}
 		verifier := r.Form.Get("code_verifier")
 		sum := sha256.Sum256([]byte(verifier))
 		got := base64.RawURLEncoding.EncodeToString(sum[:])
 		if clientID != r.Form.Get("client_id") || redirect != r.Form.Get("redirect_uri") || got != challenge {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+			_ = tx.Commit() // codigo consumido aunque no valga
+			invalid()
 			return
 		}
-		a.issueTokens(w, clientID)
+		access, refresh, ok, err := issueTokensTx(tx, clientID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+		if !ok {
+			_ = tx.Commit()
+			invalid()
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+		writeTokens(w, access, refresh)
 	case "refresh_token":
-		tok := r.Form.Get("refresh_token")
+		tx, err := a.store.db.Begin()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+		defer tx.Rollback()
+		// Rotacion atomica: solo una peticion se lleva el refresh.
 		var clientID string
 		var expires int64
-		err := a.store.db.QueryRow(`SELECT client_id,expires FROM oauth_tokens WHERE token_hash=? AND kind='refresh'`,
-			hashToken(tok)).Scan(&clientID, &expires)
-		if err == sql.ErrNoRows || time.Now().Unix() > expires {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+		err = tx.QueryRow(`DELETE FROM oauth_tokens WHERE token_hash=? AND kind='refresh' RETURNING client_id,expires`,
+			hashToken(r.Form.Get("refresh_token"))).Scan(&clientID, &expires)
+		if err != nil || time.Now().Unix() > expires {
+			_ = tx.Commit()
+			invalid()
 			return
 		}
 		if cid := r.Form.Get("client_id"); cid != "" && cid != clientID {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+			_ = tx.Commit() // refresh consumido aunque el cliente no case
+			invalid()
 			return
 		}
-		_, _ = a.store.db.Exec(`DELETE FROM oauth_tokens WHERE token_hash=?`, hashToken(tok)) // rotacion
-		a.issueTokens(w, clientID)
+		access, refresh, ok, err := issueTokensTx(tx, clientID)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+		if !ok {
+			_ = tx.Commit()
+			invalid()
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+		writeTokens(w, access, refresh)
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported_grant_type"})
 	}

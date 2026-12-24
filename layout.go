@@ -76,6 +76,17 @@ func (a *app) pageHeadClass(r *http.Request, title, class string, extra ...strin
 	if r.URL.Path == "/login" || r.URL.Path == "/" {
 		canonical = origin + r.URL.Path
 	}
+	// og:url nunca lleva el token de un enlace publico (llenar
+	// secreto, subida, pregunta, descarga): si la pagina se
+	// comparte o un crawler la lee, el token no debe filtrarse
+	// por la meta etiqueta.
+	ogPath := r.URL.Path
+	for _, prefix := range []string{"/secrets/fill/", "/upload/", "/question/", "/download/"} {
+		if strings.HasPrefix(ogPath, prefix) {
+			ogPath = "/"
+			break
+		}
+	}
 	theme := themeInit
 	if nonce := cspNonce(r); nonce != "" {
 		theme = strings.Replace(theme, "<script>",
@@ -83,7 +94,7 @@ func (a *app) pageHeadClass(r *http.Request, title, class string, extra ...strin
 	}
 	return renderTemplate("layout", headData{
 		Title: title, Description: desc, Canonical: canonical,
-		URL: origin + r.URL.Path, OGImage: origin + assetURL("logo-512.webp"),
+		URL: origin + ogPath, OGImage: origin + assetURL("logo-512.webp"),
 		BodyClass: class, ThemeInit: template.HTML(theme),
 		Extra: template.HTML(strings.Join(extra, "")),
 	})

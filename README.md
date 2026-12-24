@@ -615,10 +615,23 @@ tunel. Los tuneles se guardan en SQLite y los activos se relanzan solos
 al arrancar ThowiShell, recuperando la misma URL. Detener conserva la
 fila para reactivarla; eliminar la borra.
 
-Por MCP es lo mismo: `tunnel_create` con `port` (y `name` opcional)
-devuelve la URL publica, `tunnel_list` lista y `tunnel_stop` detiene
-por `id`. Ojo: la URL publica no lleva la proteccion del panel; quien
-la tenga entra al servicio publicado.
+Por MCP es lo mismo: `tunnel_create` con `port` (y `name` y
+`ttl_hours` opcionales) devuelve la URL publica, `tunnel_list` lista
+y `tunnel_stop` detiene por `id`.
+
+Ojo con la seguridad: la URL publica no lleva la proteccion del
+panel; quien la tenga entra al servicio publicado tal cual, sin
+autenticacion anadida, y el trafico HTTP pasa en claro por el relay
+de Gradio/Hugging Face, que puede leerlo y modificarlo (el TLS es
+solo hasta el relay). Publica solo servicios con su propia
+autenticacion. Los puertos sensibles (SSH, bases de datos, Docker,
+RDP, VNC, paneles de administracion...) se deniegan, salvo el
+puerto propio de ThowiShell, cuyo panel ya pide login. Los tuneles
+nuevos caducan a las 24 h por defecto (`TUNNEL_TTL_HOURS` o
+`-tunnel-ttl-hours`, maximo 720; `0` = sin caducidad, solo si se
+pide expresamente, tambien por tunel con `ttl_hours`); al caducar
+se detienen y no se relanzan al arrancar. Los tuneles creados antes
+de esta version quedan sin caducidad y se muestran como tales.
 
 ## Panel
 

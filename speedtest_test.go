@@ -15,6 +15,7 @@ var speedCSRFRe = regexp.MustCompile(`data-csrf="([^"]+)"`)
 
 func speedLogin(t *testing.T) (*http.Client, *httptest.Server, string, string) {
 	t.Helper()
+	speedResetGate() // el limite/cooldown es global: aislar tests
 	_, srv := testApp(t)
 	c := loginClient(t, srv)
 	resp, err := c.Get(srv.URL + "/")

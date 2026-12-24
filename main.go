@@ -625,11 +625,55 @@ func (a *app) origin(r *http.Request) string {
 	if a.cfg.AppURL != "" {
 		return a.cfg.AppURL
 	}
-	scheme := "http"
-	if r.TLS != nil || (a.limit.trustedRemote(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
+	scheme, host := "http", r.Host
+	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host
+	if a.limit.trustedRemote(r) {
+		if proto := forwardedProto(r); proto != "" {
+			scheme = proto
+		}
+		if fh := forwardedHost(r); fh != "" {
+			host = fh
+		}
+	}
+	return scheme + "://" + host
+}
+
+// forwardedProto: esquema publico tras proxy confiable. Acepta
+// X-Forwarded-Proto (primer valor si viene lista "https, http") y
+// Forwarded: proto=https. Modal y otros proxies TLS no siempre
+// mandan la primera forma exacta; sin esto el issuer OAuth salia
+// http tras un proxy https.
+func forwardedProto(r *http.Request) string {
+	if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
+		first := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
+		if first == "https" || first == "http" {
+			return first
+		}
+	}
+	for _, part := range strings.Split(r.Header.Get("Forwarded"), ",") {
+		for _, kv := range strings.Split(part, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
+			if ok && strings.EqualFold(k, "proto") {
+				v = strings.ToLower(strings.Trim(strings.TrimSpace(v), "\""))
+				if v == "https" || v == "http" {
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// forwardedHost: host publico tras proxy confiable
+// (X-Forwarded-Host, primer valor, validado sin espacios ni ruta).
+func forwardedHost(r *http.Request) string {
+	v := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])
+	if v == "" || strings.ContainsAny(v, " /\\@") {
+		return ""
+	}
+	return v
 }
 
 // secureCookie: Secure solo cuando el origen publico es https

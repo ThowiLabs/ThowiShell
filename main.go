@@ -346,7 +346,7 @@ func runCtx(ctx context.Context, args []string) error {
 	} else if !st.hasAdmin() {
 		return fmt.Errorf("sin admin: define USER y PASS en .env, entorno o argumentos")
 	}
-	home, _ := os.UserHomeDir()
+	home := defaultTermCwd()
 	trust, _ := parseProxyTrust(cfg.TrustProxy) // validado en loadConfig
 	a := &app{cfg: cfg, store: st, limit: newLoginLimiter(st, trust)}
 	a.tunnels = newTunnelManager(st)

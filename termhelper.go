@@ -158,10 +158,10 @@ func runTermHelper(args []string) error {
 	ignoreHangup()
 	cwd := *fCWD
 	if cwd == "" {
-		cwd, _ = os.UserHomeDir()
+		cwd = defaultTermCwd()
 	}
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-		cwd, _ = os.UserHomeDir()
+		cwd = defaultTermCwd()
 	}
 	shell := resolveShell(*fShell)
 	started := time.Now()

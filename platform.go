@@ -182,8 +182,16 @@ func baseEnv(term bool) []string {
 			"PROCESSOR_LEVEL", "PROCESSOR_REVISION"}
 		for _, k := range keys {
 			if v := os.Getenv(k); v != "" {
+				// Como LocalSystem el perfil es systemprofile: no
+				// heredar esa ruta, abajo va la del usuario real.
+				if (k == "USERPROFILE" || k == "HOMEPATH") && strings.Contains(strings.ToLower(v), "systemprofile") {
+					continue
+				}
 				env = append(env, k+"="+v)
 			}
+		}
+		if up := os.Getenv("USERPROFILE"); up == "" || strings.Contains(strings.ToLower(up), "systemprofile") {
+			env = append(env, "USERPROFILE="+defaultTermCwd())
 		}
 		if os.Getenv("SystemRoot") == "" {
 			env = append(env, `SystemRoot=C:\Windows`, `windir=C:\Windows`)
@@ -191,9 +199,7 @@ func baseEnv(term bool) []string {
 		if os.Getenv("PATHEXT") == "" {
 			env = append(env, "PATHEXT=.COM;.EXE;.BAT;.CMD")
 		}
-		if home, err := os.UserHomeDir(); err == nil {
-			env = append(env, "HOME="+home)
-		}
+		env = append(env, "HOME="+defaultTermCwd())
 		return env
 	}
 	path := os.Getenv("PATH")

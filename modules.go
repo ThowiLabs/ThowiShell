@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"html/template"
 	"log"
 	"net/http"
 	"strings"
@@ -119,7 +118,7 @@ func (mm *moduleManager) shutdown() {
 }
 
 // active devuelve los modulos arrancados (aportan herramientas,
-// rutas y sidebar). Desactivado o con error de arranque: fuera.
+// rutas). Desactivado o con error de arranque: fuera.
 func (mm *moduleManager) active() []*moduleState {
 	if mm == nil {
 		return nil
@@ -182,17 +181,6 @@ func (a *app) callModuleTool(name string, raw json.RawMessage) (string, bool, bo
 	return "", false, false
 }
 
-// navItems de modulos activos para el sidebar.
-func (a *app) moduleNavItems() []navItem {
-	var out []navItem
-	for _, st := range a.modules.active() {
-		for _, n := range st.mod.Nav() {
-			out = append(out, navItem{Href: n.Href, Icon: template.HTML(n.Icon), Label: n.Label})
-		}
-	}
-	return out
-}
-
 // moduleDispatch enruta /modules/<id>/... al modulo activo dueno de
 // la ruta exacta. Desactivado o ruta desconocida: 404. Las rutas no
 // publicas exigen sesion y CSRF como el resto del panel.
@@ -215,13 +203,17 @@ func (a *app) moduleDispatch(w http.ResponseWriter, r *http.Request) {
 
 // --- pagina Modulos ---
 
+// modulesPage: todos los modulos como tarjetas (icono, nombre,
+// descripcion, estado, activar/desactivar). Clic en la tarjeta abre
+// la pagina del modulo; en el sidebar solo va la entrada Modulos.
 func (a *app) modulesPage(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString(`<div class="page-head"><h1>Modulos</h1></div>`)
 	if a.modules == nil || len(a.modules.all) == 0 {
 		b.WriteString(`<div class="card muted">Este binario no trae modulos.</div>`)
 	}
-	if a.modules != nil {
+	if a.modules != nil && len(a.modules.all) > 0 {
+		b.WriteString(`<div class="modules-grid">`)
 		for _, st := range a.modules.all {
 			m := st.manifest
 			estado := `<span class="badge">Desactivado</span>`
@@ -230,9 +222,20 @@ func (a *app) modulesPage(w http.ResponseWriter, r *http.Request) {
 			} else if st.enabled && st.err != "" {
 				estado = `<span class="badge">Error al arrancar</span>`
 			}
-			b.WriteString(`<div class="card"><div class="page-head"><h2>` + m.Icon + ` ` +
-				html.EscapeString(m.Name) + ` <span class="muted">v` + html.EscapeString(m.Version) + `</span></h2>` + estado + `</div>`)
-			b.WriteString(`<p class="muted">` + html.EscapeString(m.Description) + `</p>`)
+			icon := m.Icon
+			if icon == "" {
+				icon = iconModules
+			}
+			cabecera := `<span class="module-icon">` + icon + `</span><span class="module-head"><strong>` +
+				html.EscapeString(m.Name) + `</strong><small class="muted">v` + html.EscapeString(m.Version) +
+				`</small></span>` + estado
+			b.WriteString(`<div class="card module-card">`)
+			if st.started && st.mod.Page() != "" {
+				b.WriteString(`<a class="module-open" href="` + html.EscapeString(st.mod.Page()) + `">` + cabecera + `</a>`)
+			} else {
+				b.WriteString(`<div class="module-open">` + cabecera + `</div>`)
+			}
+			b.WriteString(`<p class="muted module-desc">` + html.EscapeString(m.Description) + `</p>`)
 			if st.err != "" {
 				b.WriteString(`<div class="err">` + html.EscapeString(st.err) + `</div>`)
 			}
@@ -256,24 +259,23 @@ func (a *app) modulesPage(w http.ResponseWriter, r *http.Request) {
 			if st.enabled {
 				label = "Desactivar"
 			}
-			b.WriteString(`<div class="dialog-actions" style="justify-content:flex-start">`)
-			for _, n := range st.mod.Nav() {
-				if st.started {
-					b.WriteString(`<a class="btn ghost" href="` + html.EscapeString(n.Href) + `">Abrir</a>`)
-				}
-				break
+			b.WriteString(`<div class="dialog-actions module-actions">`)
+			if st.started && st.mod.Page() != "" {
+				b.WriteString(`<a class="btn ghost" href="` + html.EscapeString(st.mod.Page()) + `">Abrir</a>`)
 			}
 			b.WriteString(`<form method="post" action="/modules/` + html.EscapeString(m.ID) + `/toggle" style="display:inline">` +
 				`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
 				`<button class="btn" type="submit">` + label + `</button></form></div></div>`)
 		}
+		b.WriteString(`</div>`)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(a.pageHead(r, "Modulos") + a.nav(r) + `<main>` + b.String() + `</main></body></html>`))
 }
 
 // toggleModule activa/desactiva sin recompilar: al desactivar se
-// detiene y desaparecen sus herramientas, rutas y entrada de sidebar.
+// detiene y desaparecen sus herramientas y rutas. Los modulos
+// nunca van en el sidebar: solo la entrada Modulos.
 func (a *app) toggleModule(w http.ResponseWriter, r *http.Request) {
 	st := a.modules.byID(r.PathValue("id"))
 	if st == nil {
@@ -304,6 +306,10 @@ func (c moduleCore) DB() *sql.DB     { return c.app.store.db }
 func (c moduleCore) DataDir() string { return c.app.cfg.DataDir }
 func (c moduleCore) PublicBase(r *http.Request) string {
 	return c.app.reusablePublicBase(r)
+}
+func (c moduleCore) EnsurePublicBase(name string) (string, error) {
+	base, _, err := c.app.acquirePublicBase(name)
+	return base, err
 }
 func (c moduleCore) Secret(name string) (string, error) {
 	return c.app.secretValue(name)

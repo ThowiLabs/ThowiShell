@@ -307,3 +307,60 @@ func TestPanelGeneraURLUnaSolaVez(t *testing.T) {
 		t.Fatalf("URL del panel: HTTP %d", status)
 	}
 }
+
+// El cliente MCP genera, regenera y revoca la URL sin panel.
+func TestMessagesURLPorMCP(t *testing.T) {
+	m, _, _ := moduloDePrueba(t)
+	var tool *struct {
+		Call func(json.RawMessage) (string, bool)
+	}
+	for _, tl := range m.Tools() {
+		if tl.Name == "telegram_messages_url" {
+			tool = &struct {
+				Call func(json.RawMessage) (string, bool)
+			}{tl.Call}
+		}
+	}
+	if tool == nil {
+		t.Fatal("falta la herramienta telegram_messages_url")
+	}
+	generar := func(args string) string {
+		out, isErr := tool.Call(json.RawMessage(args))
+		if isErr {
+			t.Fatalf("telegram_messages_url %s: %s", args, out)
+		}
+		var resp struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal([]byte(out), &resp); err != nil || resp.URL == "" {
+			t.Fatalf("respuesta sin url: %s", out)
+		}
+		return resp.URL
+	}
+	url1 := generar(`{}`)
+	if !strings.HasPrefix(url1, "https://ejemplo.test/modules/telegram/messages?token=") {
+		t.Fatalf("url no completa: %s", url1)
+	}
+	token1 := strings.TrimPrefix(url1, "https://ejemplo.test/modules/telegram/messages?token=")
+	if status, _, _ := consultar(t, m, "token="+token1); status != http.StatusOK {
+		t.Fatalf("url generada por MCP no responde: %d", status)
+	}
+	// Regenerar con base propia pisa la anterior.
+	url2 := generar(`{"base":"https://mi.dominio/"}`)
+	if !strings.HasPrefix(url2, "https://mi.dominio/modules/telegram/messages?token=") {
+		t.Fatalf("base propia no respetada: %s", url2)
+	}
+	if status, _, _ := consultar(t, m, "token="+token1); status != http.StatusNotFound {
+		t.Fatalf("url vieja sigue viva tras regenerar: %d", status)
+	}
+	token2 := strings.TrimPrefix(url2, "https://mi.dominio/modules/telegram/messages?token=")
+	if out, isErr := tool.Call(json.RawMessage(`{"action":"revoke"}`)); isErr {
+		t.Fatalf("revoke: %s", out)
+	}
+	if status, _, _ := consultar(t, m, "token="+token2); status != http.StatusNotFound {
+		t.Fatalf("url revocada sigue viva: %d", status)
+	}
+	if _, isErr := tool.Call(json.RawMessage(`{"action":"otra"}`)); !isErr {
+		t.Fatal("action invalida no dio error")
+	}
+}

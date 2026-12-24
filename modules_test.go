@@ -38,9 +38,7 @@ func (f *fakeModule) Routes() []api.Route {
 	return []api.Route{{Method: "GET", Path: "/modules/" + f.id, Public: true,
 		Handler: func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("pagina fake")) }}}
 }
-func (f *fakeModule) Nav() []api.NavItem {
-	return []api.NavItem{{Href: "/modules/" + f.id, Label: "Fake"}}
-}
+func (f *fakeModule) Page() string { return "/modules/" + f.id }
 
 func appConModulos(t *testing.T, mods ...*fakeModule) *app {
 	t.Helper()
@@ -55,7 +53,7 @@ func appConModulos(t *testing.T, mods ...*fakeModule) *app {
 	return a
 }
 
-func TestModuloActivoAportaHerramientaRutaYSidebar(t *testing.T) {
+func TestModuloActivoAportaHerramientaYRutaSinSidebar(t *testing.T) {
 	a := appConModulos(t, &fakeModule{id: "fake"})
 	defs := a.moduleToolDefs()
 	if len(defs) != 1 || defs[0]["name"] != "fake_hola" {
@@ -65,8 +63,20 @@ func TestModuloActivoAportaHerramientaRutaYSidebar(t *testing.T) {
 	if !ok || isErr || out != "hola" {
 		t.Fatalf("callModuleTool: %q %v %v", out, isErr, ok)
 	}
-	if nav := a.moduleNavItems(); len(nav) != 1 || nav[0].Href != "/modules/fake" {
-		t.Fatalf("nav de modulo: %v", nav)
+	// En el sidebar solo va la entrada Modulos, nunca el modulo.
+	nav := a.nav(httptest.NewRequest("GET", "/modules", nil))
+	if !strings.Contains(nav, `href="/modules"`) || strings.Contains(nav, `href="/modules/fake"`) {
+		t.Fatalf("sidebar con modulo o sin Modulos: %s", nav)
+	}
+	// La pagina Modulos lo muestra como tarjeta clicable.
+	rec2 := httptest.NewRecorder()
+	a.modulesPage(rec2, httptest.NewRequest("GET", "/modules", nil))
+	body := rec2.Body.String()
+	for _, want := range []string{"modules-grid", "module-card", "module-icon", "Fake fake", "de prueba",
+		`href="/modules/fake"`, "Activo", "Desactivar"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("tarjeta de modulo sin %q: %s", want, body)
+		}
 	}
 	rec := httptest.NewRecorder()
 	a.moduleDispatch(rec, httptest.NewRequest("GET", "/modules/fake", nil))
@@ -92,8 +102,10 @@ func TestModuloDesactivadoDesaparece(t *testing.T) {
 	if _, _, ok := a.callModuleTool("fake_hola", json.RawMessage(`{}`)); ok {
 		t.Fatal("desactivado sigue despachando herramientas")
 	}
-	if nav := a.moduleNavItems(); len(nav) != 0 {
-		t.Fatalf("desactivado sigue en sidebar: %v", nav)
+	rec2 := httptest.NewRecorder()
+	a.modulesPage(rec2, httptest.NewRequest("GET", "/modules", nil))
+	if strings.Contains(rec2.Body.String(), `href="/modules/fake"`) {
+		t.Fatal("desactivado sigue enlazando a su pagina")
 	}
 	rec := httptest.NewRecorder()
 	a.moduleDispatch(rec, httptest.NewRequest("GET", "/modules/fake", nil))

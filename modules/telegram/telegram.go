@@ -9,7 +9,8 @@
 // getUpdates (sin webhook ni puertos): escucha el /pair y guarda
 // todo lo entrante en el historial telegram_messages, igual que lo
 // saliente. Ese historial se puede leer sin login con la URL de
-// consulta con token que se genera en el panel (ver messages.go).
+// consulta con token, generable desde el panel o por MCP con
+// telegram_messages_url (ver messages.go).
 package telegram
 
 import (
@@ -90,9 +91,7 @@ func (m *module) Stop() error {
 	return nil
 }
 
-func (m *module) Nav() []api.NavItem {
-	return []api.NavItem{{Href: "/modules/telegram", Icon: icon, Label: "Telegram"}}
-}
+func (m *module) Page() string { return "/modules/telegram" }
 
 func (m *module) Routes() []api.Route {
 	return []api.Route{
@@ -120,6 +119,12 @@ func (m *module) Tools() []api.Tool {
 			Description: "Envia un archivo (hasta 50 MiB) al chat de Telegram emparejado como documento, con caption opcional. Usalo para entregarle al usuario un archivo por Telegram cuando te lo pida.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"path": str, "caption": str}, "required": []string{"path"}},
 			Call:        m.toolSendFile},
+		{Name: "telegram_messages_url",
+			Description: "Genera o regenera la URL de consulta del historial de Telegram y devuelve la URL completa con token (GET sin login, JSON con los ultimos 500 mensajes, parametros after=<cursor> y limit hasta 500; direction in/out y from_bot para ignorar lo que mando el bot). Usala para montar un hook que lea lo que el usuario escribe al bot y responda con telegram_send. Generar pisa la URL anterior: la vieja deja de valer en el acto. Con action=revoke la revoca sin generar otra. La URL es secreta: no la publiques ni la compartas fuera de tu hook. base opcional fuerza la base (ej. tu dominio); si no, usa APP_URL, un tunel activo o crea uno.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"action": map[string]any{"type": "string", "enum": []string{"generate", "revoke"}},
+				"base":   str}},
+			Call: m.toolMessagesURL},
 	}
 }
 

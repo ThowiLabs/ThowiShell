@@ -356,16 +356,18 @@ rutas y tablas propias, recibiendo del nucleo solo una interfaz
 no importa ningun modulo concreto: `main` importa `modules/all`,
 que lista los presentes.
 
-- En la pagina **Modulos** del panel ves cada modulo con su estado
-  y lo **activas o desactivas sin recompilar**: desactivado,
-  desaparecen sus herramientas MCP, sus paginas y su entrada del
-  sidebar. Si un modulo falla al arrancar, queda desactivado con el
+- En la pagina **Modulos** del panel ves cada modulo como tarjeta
+  (icono, nombre y descripcion) con su estado, y lo **activas o
+  desactivas sin recompilar**: desactivado, desaparecen sus
+  herramientas MCP y sus paginas. Los modulos no van en el sidebar:
+  solo la entrada **Modulos**, y cada modulo se abre desde su
+  tarjeta. Si un modulo falla al arrancar, queda desactivado con el
   error a la vista y el resto sigue.
 - Para **quitar un modulo del binario**: borra su carpeta
   `modules/<id>` y su linea en `modules/all/all.go`, y recompila.
   Nada mas se toca; el resto compila sin el.
 - Para **anadir uno**: crea `modules/<id>` implementando el contrato
-  de `modules/api` (manifiesto, Start/Stop, Tools, Routes, Nav) y
+  de `modules/api` (manifiesto, Start/Stop, Tools, Routes, Page) y
   registrandote en `init()`, y anade su importacion a `modules/all`.
 
 ### Telegram
@@ -395,17 +397,23 @@ del bot) queda guardado en la tabla `telegram_messages`, sin limite
 ni limpieza. El codigo de `/pair` se guarda enmascarado
 (`/pair ******`), nunca en claro.
 
-En **Modulos > Telegram**, la tarjeta **Historial y URL de
-consulta** genera una URL con un token largo para leer ese historial
-sin iniciar sesion, pensada para un hook o un agente externo:
+La URL de consulta, con un token largo para leer ese historial sin
+iniciar sesion, pensada para un hook o un agente externo, se genera
+de dos formas: en **Modulos > Telegram**, tarjeta **Historial y URL
+de consulta**, o por MCP con la herramienta
+**`telegram_messages_url`** (sin argumentos genera o regenera y
+devuelve la URL completa; `action=revoke` la revoca; `base` opcional
+fuerza el dominio). Asi el propio agente monta su hook sin pasar por
+el panel.
 
 - La URL se muestra **una sola vez**, en un modal con boton de
   copiar. En la base de datos solo queda el hash SHA-256 del token.
 - **Regenerar** invalida la anterior en el acto y muestra una nueva;
   **Revocar** la apaga. Ambas piden confirmacion.
 - La base de la URL es `APP_URL` si esta configurada; si no, un
-  tunel activo al puerto de ThowiShell; si no hay, el host desde el
-  que abriste el panel (en ese caso solo vale desde tu red).
+  tunel activo al puerto de ThowiShell; desde el panel, si no hay,
+  el host desde el que lo abriste (solo vale desde tu red); por MCP,
+  si no hay base, se crea un tunel propio reutilizable.
 - Quien tenga la URL puede leer el historial completo: tratala como
   una contrasena.
 
@@ -437,7 +445,7 @@ responder**, para no contestar el historial viejo.
 ```python
 import json, os, urllib.request
 
-URL = os.environ["TELEGRAM_CONSULTA_URL"]  # la URL generada en el panel
+URL = os.environ["TELEGRAM_CONSULTA_URL"]  # de telegram_messages_url o del panel
 CURSOR = "telegram-cursor.txt"
 
 def responder(texto):

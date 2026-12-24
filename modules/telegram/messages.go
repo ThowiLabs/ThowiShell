@@ -8,7 +8,8 @@ package telegram
 // limpieza: es el historial completo del chat. El codigo de /pair se
 // guarda enmascarado, nunca en claro.
 //
-// Desde el panel se genera una URL de consulta con un token largo
+// La URL de consulta se genera desde el panel o por MCP con
+// telegram_messages_url: un token largo
 // (32 bytes aleatorios) que se muestra una sola vez; en BD solo va
 // su hash SHA-256. GET /modules/telegram/messages?token=... no pide
 // login y devuelve el historial en JSON para que un hook o un agente
@@ -631,8 +632,55 @@ func (m *module) generarConsulta(w http.ResponseWriter, r *http.Request) {
 	m.render(w, r, "URL de consulta generada. Copiala ahora: no se volvera a mostrar.", "", urlConsulta)
 }
 
-func (m *module) revocarConsulta(w http.ResponseWriter, r *http.Request) {
+func (m *module) revocarTokenConsulta() {
 	m.set(claveHashConsulta, "")
 	m.set(claveFechaConsulta, "0")
+}
+
+func (m *module) revocarConsulta(w http.ResponseWriter, r *http.Request) {
+	m.revocarTokenConsulta()
 	m.redirect(w, r, "URL de consulta revocada.", "")
+}
+
+// toolMessagesURL es telegram_messages_url: el cliente MCP genera,
+// regenera o revoca la URL de consulta sin pasar por el panel.
+// Devuelve la URL completa una sola vez (en BD solo va el hash).
+func (m *module) toolMessagesURL(raw json.RawMessage) (string, bool) {
+	var args struct {
+		Action string `json:"action"`
+		Base   string `json:"base"`
+	}
+	_ = json.Unmarshal(raw, &args)
+	if args.Action == "revoke" {
+		m.revocarTokenConsulta()
+		out, _ := json.Marshal(map[string]any{"ok": true, "revoked": true,
+			"nota": "URL de consulta revocada: ya no responde. Genera otra con telegram_messages_url."})
+		return string(out), false
+	}
+	if args.Action != "" && args.Action != "generate" {
+		return "action debe ser generate o revoke", true
+	}
+	base := strings.TrimSuffix(strings.TrimSpace(args.Base), "/")
+	if base == "" {
+		var err error
+		base, err = m.core.EnsurePublicBase("telegram-consulta")
+		if err != nil {
+			return "no se pudo obtener una base publica para la URL: " + err.Error() +
+				". Pasa base con tu dominio o configura APP_URL.", true
+		}
+		base = strings.TrimSuffix(base, "/")
+	}
+	token, err := m.generarTokenConsulta()
+	if err != nil {
+		return "no se pudo generar la URL: " + err.Error(), true
+	}
+	out, _ := json.Marshal(map[string]any{
+		"ok":  true,
+		"url": base + "/modules/telegram/messages?token=" + token,
+		"nota": "URL secreta, se muestra una sola vez y pisa la anterior. " +
+			"GET devuelve JSON con los ultimos 500; usa after=<next_cursor> para solo nuevos " +
+			"e ignora direction=out/from_bot para no responderte a ti mismo. " +
+			"Revocala con telegram_messages_url action=revoke.",
+	})
+	return string(out), false
 }

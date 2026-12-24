@@ -427,16 +427,20 @@ claro y oscuro.
 
 ## Modulos
 
-- Pagina **Modulos** en el sidebar (al final, tras Conectar):
-  tarjeta por modulo con icono, nombre, version, badge de estado
-  (Activo en `--success`, Desactivado, Error al arrancar), una linea
-  de descripcion, estado propio si el modulo lo reporta, sus
-  herramientas MCP en `code` y botones **Abrir** (ghost, solo si
-  activo y con pagina) y **Activar/Desactivar** (primario). Sin
-  textos largos.
+- Pagina **Modulos**: en el sidebar solo va la entrada **Modulos**
+  (al final, tras Conectar); los modulos nunca aparecen en el
+  sidebar. La pagina es una cuadricula de tarjetas, una por modulo:
+  icono grande en pastilla `--primary-container`, nombre, version,
+  badge de estado (Activo en `--success`, Desactivado, Error al
+  arrancar), descripcion, estado propio si el modulo lo reporta,
+  sus herramientas MCP en `code` y botones **Abrir** (ghost, solo si
+  activo y con pagina) y **Activar/Desactivar** (primario). Clic en
+  la cabecera de la tarjeta abre la pagina del modulo. Sin textos
+  largos.
 - La pagina de cada modulo vive bajo `/modules/<id>` con el layout
-  compartido y su entrada en el sidebar solo mientras esta activo.
-  Desactivado: fuera herramientas, rutas (404) y sidebar.
+  compartido y se abre desde su tarjeta; la entrada Modulos del
+  sidebar queda activa tambien dentro de ella. Desactivado: fuera
+  herramientas y rutas (404), y su tarjeta ya no enlaza.
 - Formularios de modulo igual que el resto: crear/guardar solo con
   boton + modal a todo el ancho; destructivas (borrar token,
   desemparejar) con confirmacion Material que nombra la accion.
@@ -450,6 +454,8 @@ claro y oscuro.
   con input de solo lectura y boton copiar con palomita temporal;
   regenerar y revocar son botones icono con confirmacion Material
   que nombra la accion y avisa de que la anterior deja de valer).
+  El cliente MCP tambien la genera, regenera y revoca con
+  `telegram_messages_url` (devuelve la URL completa una sola vez).
 
 ## Secretos
 

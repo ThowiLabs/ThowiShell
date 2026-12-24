@@ -31,6 +31,12 @@ func (c *coreFalso) PublicBase(r *http.Request) string {
 	}
 	return "http://" + r.Host
 }
+func (c *coreFalso) EnsurePublicBase(name string) (string, error) {
+	if c.base != "" {
+		return c.base, nil
+	}
+	return "https://ejemplo.test", nil
+}
 func (c *coreFalso) Secret(name string) (string, error) {
 	if c.secret == "" {
 		return "", fmt.Errorf("secreto %s no existe", name)

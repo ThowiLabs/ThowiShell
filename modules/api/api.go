@@ -13,7 +13,8 @@
 // Recibe del nucleo solo la interfaz Core: BD, secretos, procesos,
 // guardian y helpers del panel. Activar/desactivar se hace en el
 // panel sin recompilar: desactivado, sus herramientas y paginas
-// desaparecen. Si Start falla o entra en panico, el nucleo lo deja
+// desaparecen. En el sidebar solo va la entrada Modulos: cada
+// modulo se abre desde su tarjeta en esa pagina. Si Start falla o entra en panico, el nucleo lo deja
 // desactivado con el error visible y el resto sigue.
 package api
 
@@ -56,14 +57,6 @@ type Route struct {
 	Handler http.HandlerFunc
 }
 
-// NavItem es una entrada del sidebar del modulo (solo si esta
-// activo y arrancado).
-type NavItem struct {
-	Href  string
-	Icon  string // SVG inline
-	Label string
-}
-
 // Module es lo que implementa cada modulo.
 type Module interface {
 	Manifest() Manifest
@@ -75,7 +68,10 @@ type Module interface {
 	Stop() error
 	Tools() []Tool
 	Routes() []Route
-	Nav() []NavItem
+	// Page es la ruta de la pagina del modulo (ej. /modules/telegram)
+	// o "" si no tiene. Se abre desde su tarjeta en la pagina
+	// Modulos; los modulos nunca van en el sidebar.
+	Page() string
 }
 
 // Statuser es opcional: estado corto para la pagina Modulos
@@ -100,6 +96,10 @@ type Core interface {
 	// para una URL larga debe avisar de que sin APP_URL ni tunel la
 	// URL solo vale desde donde se genero.
 	PublicBase(r *http.Request) string
+	// EnsurePublicBase es PublicBase sin request (herramientas MCP):
+	// APP_URL, un tunel activo reutilizable o, si no hay, crea un
+	// tunel propio con ese nombre que queda activo y reutilizable.
+	EnsurePublicBase(name string) (string, error)
 	// Secret devuelve el valor de un secreto guardado. Nunca lo
 	// imprimas ni lo devuelvas en una herramienta.
 	Secret(name string) (string, error)

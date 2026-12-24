@@ -106,14 +106,13 @@ func (a *app) nav(r *http.Request) string {
 		{Href: "/connect", Icon: iconPlug, Label: "Conectar"},
 		{Href: "/modules", Icon: iconModules, Label: "Modulos"},
 	}
-	items = append(items, a.moduleNavItems()...)
 	title := "Dashboard"
 	if r.URL.Path == "/account" {
 		title = "Cuenta"
 	}
 	_, user, _ := a.store.sessionUserInfo(a.sessionToken(r))
 	for i := range items {
-		if r.URL.Path == items[i].Href {
+		if r.URL.Path == items[i].Href || (items[i].Href == "/modules" && strings.HasPrefix(r.URL.Path, "/modules/")) {
 			items[i].Active = true
 			title = items[i].Label
 		}

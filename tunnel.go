@@ -91,6 +91,12 @@ type liveTunnel struct {
 	fallos       int // 404 de Gradio seguidos
 	recuperadoEn []time.Time
 	sessionStop  context.CancelFunc
+	// recuperosSeguidos: re-registros sin sonda OK entre medias;
+	// escala la pausa de desregistro. pausa: espera antes de
+	// reconectar tras un re-registro por sonda.
+	recuperosSeguidos int
+	pausa             time.Duration
+	sinLocal          bool // ultimo chequeo: puerto local caido
 }
 
 // Sonda de tuneles: cada minuto se pide la URL publica; dos 404 de
@@ -116,6 +122,10 @@ const (
 	probeOK probeResult = iota
 	probeGradio404
 	probeSinRespuesta // red/timeout: no prueba nada, no cuenta
+	// probeLocalCaido: el puerto local no responde; el relay
+	// devuelve el mismo 404 de Gradio, pero re-registrar no
+	// arregla un servicio local apagado.
+	probeLocalCaido
 )
 
 // classifyProbe distingue el 404 de Gradio del 404 del servicio.
@@ -155,7 +165,16 @@ func (l *liveTunnel) registrarSonda(res probeResult, now time.Time) bool {
 	switch res {
 	case probeOK:
 		l.fallos = 0
+		l.recuperosSeguidos = 0
+		l.sinLocal = false
 		l.estado = "activo"
+		return false
+	case probeLocalCaido:
+		l.fallos = 0
+		l.sinLocal = true
+		if l.estado != "caido" {
+			l.estado = "verificando"
+		}
 		return false
 	case probeSinRespuesta:
 		if l.estado != "recuperando" && l.estado != "caido" {
@@ -183,35 +202,66 @@ func (l *liveTunnel) registrarSonda(res probeResult, now time.Time) bool {
 	}
 	l.recuperadoEn = append(l.recuperadoEn, now)
 	l.fallos = 0
+	l.recuperosSeguidos++
+	// Pausa de desregistro: reconectar al segundo con el mismo
+	// proxy deja la URL en 404 (Gradio aun no solto el registro
+	// viejo y el nuevo queda a su sombra); pausar/reanudar a
+	// mano si funcionaba por ese hueco. Escala si no revive.
+	l.pausa = 20 * time.Second << (l.recuperosSeguidos - 1)
+	if l.pausa > 120*time.Second {
+		l.pausa = 120 * time.Second
+	}
 	l.estado = "recuperando"
 	return true
 }
 
 // watch sonda la URL publica del tunel mientras viva.
+// localReachable: el servicio publicado acepta conexiones.
+func localReachable(port int) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
 func (m *tunnelManager) watch(ctx context.Context, row tunnelRow, live *liveTunnel) {
-	t := time.NewTicker(tunnelProbeInterval)
-	defer t.Stop()
 	for {
+		live.mu.Lock()
+		estado := live.estado
+		live.mu.Unlock()
+		espera := tunnelProbeInterval
+		if estado == "recuperando" {
+			espera = 15 * time.Second // confirmar pronto si revivio
+		}
 		var now time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case now = <-t.C:
+		case now = <-time.After(espera):
 		}
 		live.mu.Lock()
-		url, estado := live.publicURL, live.estado
+		url, sinLocal := live.publicURL, live.sinLocal
 		live.mu.Unlock()
-		if url == "" || estado == "recuperando" {
+		if url == "" {
+			continue
+		}
+		if !localReachable(row.Port) {
+			if !sinLocal {
+				log.Printf("tunel %d (puerto %d): servicio local caido, la sonda no re-registra", row.ID, row.Port)
+			}
+			live.registrarSonda(probeLocalCaido, now)
 			continue
 		}
 		res := probeTunnelURL(ctx, url)
 		if live.registrarSonda(res, now) {
-			log.Printf("tunel %d (puerto %d): la URL publica da 404 de Gradio, re-registrando", row.ID, row.Port)
 			live.mu.Lock()
-			stop := live.sessionStop
+			stop, pausa := live.sessionStop, live.pausa
 			live.mu.Unlock()
+			log.Printf("tunel %d (puerto %d): la URL publica da 404 de Gradio, re-registrando tras %s de desregistro", row.ID, row.Port, pausa)
 			if stop != nil {
-				stop() // loop reconecta con el mismo proxy
+				stop() // loop espera la pausa y reconecta
 			}
 		}
 	}
@@ -441,7 +491,9 @@ func (m *tunnelManager) loop(ctx context.Context, row tunnelRow, live *liveTunne
 			err = gradioSession(sctx, srv, local, row.Proxy, func(url string) {
 				live.mu.Lock()
 				live.url, live.publicURL, live.err = url, url, nil
-				live.estado = "activo"
+				if live.estado != "recuperando" && live.estado != "caido" {
+					live.estado = "activo"
+				}
 				live.mu.Unlock()
 				delay = time.Second
 				m.store.setTunnelURL(row.ID, url)
@@ -459,6 +511,10 @@ func (m *tunnelManager) loop(ctx context.Context, row tunnelRow, live *liveTunne
 		live.url = "" // desconectado: la URL ya no es viva
 		if live.estado != "recuperando" && live.estado != "caido" {
 			live.err = err
+		}
+		if live.pausa > 0 {
+			delay = live.pausa
+			live.pausa = 0
 		}
 		live.mu.Unlock()
 		if attempt == 0 {

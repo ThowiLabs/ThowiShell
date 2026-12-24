@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -102,5 +103,68 @@ func TestDecorateEstadoSonda(t *testing.T) {
 	row := m.decorate(tunnelRow{ID: 7, URL: "https://x.gradio.live"})
 	if row.Status != "recuperando" || row.LastCheck != 123 {
 		t.Fatalf("decorate: %+v", row)
+	}
+}
+
+func TestSondaLocalCaidoNoReRegistra(t *testing.T) {
+	now := time.Now()
+	l := &liveTunnel{estado: "activo"}
+	// Servicio local apagado: el relay da el 404 de Gradio,
+	// pero re-registrar no lo arregla ni debe quemar el tope.
+	for i := 0; i < 10; i++ {
+		if l.registrarSonda(probeLocalCaido, now) {
+			t.Fatal("local caido no debe re-registrar")
+		}
+	}
+	if len(l.recuperadoEn) != 0 || l.fallos != 0 || !l.sinLocal {
+		t.Fatalf("local caido no cuenta: %+v", l)
+	}
+	// Al volver el servicio, dos 404 de Gradio si re-registran.
+	l.registrarSonda(probeGradio404, now)
+	if !l.registrarSonda(probeGradio404, now) {
+		t.Fatal("con local vivo, dos 404 re-registran")
+	}
+}
+
+func TestPausaDesregistroEscala(t *testing.T) {
+	now := time.Now()
+	l := &liveTunnel{estado: "activo"}
+	esperadas := []time.Duration{20 * time.Second, 40 * time.Second, 80 * time.Second, 120 * time.Second}
+	for i, esp := range esperadas {
+		l.registrarSonda(probeGradio404, now)
+		if !l.registrarSonda(probeGradio404, now) {
+			t.Fatalf("recuperacion %d debia disparar", i+1)
+		}
+		if l.pausa != esp {
+			t.Fatalf("pausa %d = %s, esperada %s", i+1, l.pausa, esp)
+		}
+		if l.estado != "recuperando" {
+			t.Fatalf("estado %s", l.estado)
+		}
+	}
+	// Sonda OK en recuperando vuelve a activo y resetea escala.
+	l.registrarSonda(probeOK, now)
+	if l.estado != "activo" || l.recuperosSeguidos != 0 {
+		t.Fatalf("OK debe resetear: %+v", l)
+	}
+	l.registrarSonda(probeGradio404, now)
+	l.registrarSonda(probeGradio404, now)
+	if l.pausa != 20*time.Second {
+		t.Fatalf("pausa tras OK = %s", l.pausa)
+	}
+}
+
+func TestLocalReachable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	var port int
+	if _, err := fmt.Sscanf(srv.URL, "http://127.0.0.1:%d", &port); err != nil {
+		t.Fatal(err)
+	}
+	if !localReachable(port) {
+		t.Fatal("puerto con servidor debe ser alcanzable")
+	}
+	if localReachable(1) {
+		t.Fatal("puerto 1 no debe ser alcanzable")
 	}
 }

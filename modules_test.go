@@ -146,6 +146,12 @@ func TestModulosRegistradosArrancan(t *testing.T) {
 			if strings.HasPrefix(name, st.manifest.ID+"_") {
 				ok = true
 			}
+			// ExactName (list_skills/skill_read) vale si no pisa el nucleo.
+			for _, t := range st.mod.Tools() {
+				if t.Name == name && t.ExactName {
+					ok = true
+				}
+			}
 		}
 		if !ok {
 			t.Fatalf("herramienta de modulo sin prefijo: %s", name)

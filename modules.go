@@ -151,7 +151,7 @@ func (a *app) moduleToolDefs() []map[string]any {
 	var out []map[string]any
 	for _, st := range a.modules.active() {
 		for _, t := range st.mod.Tools() {
-			if !strings.HasPrefix(t.Name, st.manifest.ID+"_") {
+			if !a.toolDeModuloValida(st, t) {
 				continue
 			}
 			out = append(out, map[string]any{
@@ -163,12 +163,28 @@ func (a *app) moduleToolDefs() []map[string]any {
 }
 
 // callModuleTool despacha una herramienta de modulo activo.
+// toolDeModuloValida: prefijo <id>_ o ExactName sin chocar con el nucleo.
+func (a *app) toolDeModuloValida(st *moduleState, t api.Tool) bool {
+	if strings.HasPrefix(t.Name, st.manifest.ID+"_") {
+		return true
+	}
+	if !t.ExactName {
+		return false
+	}
+	for _, core := range toolDefs() {
+		if core["name"] == t.Name {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *app) callModuleTool(name string, raw json.RawMessage) (string, bool, bool) {
 	for _, st := range a.modules.active() {
-		if !strings.HasPrefix(name, st.manifest.ID+"_") {
-			continue
-		}
 		for _, t := range st.mod.Tools() {
+			if !a.toolDeModuloValida(st, t) {
+				continue
+			}
 			if t.Name == name {
 				text, isErr := func() (string, bool) {
 					defer func() { _ = recover() }()
@@ -352,4 +368,41 @@ func (c moduleCore) ConfirmButton(action, title, text, label, icon, class string
 }
 func (c moduleCore) Logf(format string, args ...any) {
 	log.Printf("modulo %s: %s", c.id, fmt.Sprintf(format, args...))
+}
+
+// moduleMCPMethod despacha un metodo JSON-RPC de un modulo activo.
+func (a *app) moduleMCPMethod(name string, params json.RawMessage) (any, *api.RPCError, bool) {
+	for _, st := range a.modules.active() {
+		mm, ok := st.mod.(api.MCPMethoder)
+		if !ok {
+			continue
+		}
+		for _, metodo := range mm.MCPMethods() {
+			if metodo.Name == name {
+				resultado, rpcErr := func() (any, *api.RPCError) {
+					defer func() { _ = recover() }()
+					return metodo.Call(params)
+				}()
+				return resultado, rpcErr, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
+// moduleCapabilities fusiona las capacidades MCP de modulos activos.
+func (a *app) moduleCapabilities() map[string]any {
+	caps := map[string]any{"tools": map[string]any{}}
+	for _, st := range a.modules.active() {
+		cp, ok := st.mod.(api.CapabilityProvider)
+		if !ok {
+			continue
+		}
+		for clave, valor := range cp.Capabilities() {
+			if clave != "tools" {
+				caps[clave] = valor
+			}
+		}
+	}
+	return caps
 }

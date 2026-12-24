@@ -31,7 +31,7 @@ func rpcError(w http.ResponseWriter, id json.RawMessage, code int, msg string) {
 }
 
 var protocolVersions = map[string]bool{
-	"2025-11-25": true, "2025-06-18": true, "2025-03-26": true, "2024-11-05": true,
+	"2026-07-28": true, "2025-11-25": true, "2025-06-18": true, "2025-03-26": true, "2024-11-05": true,
 }
 
 func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +64,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Mcp-Session-Id", randToken(16))
 		rpcResult(w, req.ID, map[string]any{
 			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    a.moduleCapabilities(),
 			"serverInfo":      map[string]any{"name": "thowishell", "version": version},
 			"instructions":    a.mcpInstructions(),
 		})
@@ -96,6 +96,14 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		rpcResult(w, req.ID, res)
 	default:
+		if resultado, rpcErr, ok := a.moduleMCPMethod(req.Method, req.Params); ok {
+			if rpcErr != nil {
+				rpcError(w, req.ID, rpcErr.Code, rpcErr.Message)
+			} else {
+				rpcResult(w, req.ID, resultado)
+			}
+			return
+		}
 		rpcError(w, req.ID, -32601, "method not found: "+req.Method)
 	}
 }

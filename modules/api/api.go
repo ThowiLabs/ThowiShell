@@ -38,7 +38,11 @@ type Manifest struct {
 // Tool es una herramienta MCP del modulo. El nucleo exige que Name
 // empiece por "<id>_" para que no choque con las del nucleo.
 type Tool struct {
-	Name        string
+	Name string
+	// ExactName permite un nombre sin prefijo <id>_ (ej. list_skills
+	// del modulo Skills, nombre que ya esperan los clientes). El
+	// nucleo lo rechaza si choca con una herramienta suya.
+	ExactName   bool
 	Description string
 	InputSchema map[string]any // JSON Schema del objeto de argumentos
 	// Call ejecuta la herramienta: texto de salida y si es error,
@@ -72,6 +76,31 @@ type Module interface {
 	// o "" si no tiene. Se abre desde su tarjeta en la pagina
 	// Modulos; los modulos nunca van en el sidebar.
 	Page() string
+}
+
+// RPCError es un error JSON-RPC de un metodo MCP de modulo.
+type RPCError struct {
+	Code    int
+	Message string
+}
+
+// MCPMethod es un metodo JSON-RPC extra que aporta un modulo
+// (ej. skills/list del estandar io.modelcontextprotocol/skills).
+type MCPMethod struct {
+	Name string
+	Call func(params json.RawMessage) (any, *RPCError)
+}
+
+// MCPMethoder es opcional: metodos MCP propios del modulo.
+type MCPMethoder interface {
+	MCPMethods() []MCPMethod
+}
+
+// CapabilityProvider es opcional: capacidades extra para el
+// initialize MCP (resources, extensions...). Se fusionan con las
+// del nucleo; tools nunca se pisa.
+type CapabilityProvider interface {
+	Capabilities() map[string]any
 }
 
 // Statuser es opcional: estado corto para la pagina Modulos

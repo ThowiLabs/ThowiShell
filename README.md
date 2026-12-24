@@ -422,6 +422,18 @@ que lista los presentes.
   de `modules/api` (manifiesto, Start/Stop, Tools, Routes, Page) y
   registrandote en `init()`, y anade su importacion a `modules/all`.
 
+### Skills
+
+Catalogo de Agent Skills en `data/skills/<nombre>/SKILL.md` (con
+scripts y referencias como archivos adjuntos). Se sirve por el
+estandar `io.modelcontextprotocol/skills`: `skills/list` y
+`skills/get` con manifiesto SHA-256, contenido por
+`resources/read` con URIs `skill://`, y como respaldo las
+herramientas `list_skills` y `skill_read` para clientes sin el
+estandar. En **Modulos > Skills** se crean, editan, activan y
+desactivan con boton y modal; los scripts se entregan como texto,
+nunca se ejecutan en el servidor.
+
 ### Telegram
 
 Primer modulo: el agente te manda mensajes y archivos a Telegram

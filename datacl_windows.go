@@ -19,7 +19,7 @@ func restrictDataACL(path string) {
 	}
 	icacls := filepath.Join(sysRoot, "System32", "icacls.exe")
 	user := os.Getenv("USERNAME")
-	grants := []string{"/grant:r", "Administrators:F", "SYSTEM:F"}
+	grants := []string{"/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"}
 	if user != "" && !strings.ContainsAny(user, " \t") {
 		grants = append(grants, user+":F")
 	}

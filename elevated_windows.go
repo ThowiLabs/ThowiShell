@@ -77,7 +77,7 @@ func elevatedTempDir(prefix string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	grants := []string{"/grant:r", "Administrators:F", "SYSTEM:F"}
+	grants := []string{"/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F"}
 	if u, err := user.Current(); err == nil && u.Username != "" {
 		grants = append(grants, u.Username+":F")
 	}

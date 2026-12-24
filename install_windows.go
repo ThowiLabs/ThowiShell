@@ -137,7 +137,8 @@ func runInstallCommand(args []string) error {
 	return in.doRemove()
 }
 
-// restrictACL deja el archivo/carpeta solo para Administradores,
+// restrictACL deja el archivo/carpeta solo para Administradores (SID,
+// el nombre va localizado: en Windows en espanol es Administradores),
 // SYSTEM y la cuenta virtual del servicio con el permiso dado
 // (M en data/.env, RX en base/binario: TS-21). icacls por ruta
 // absoluta, nunca PATH/cwd.
@@ -147,7 +148,7 @@ func restrictACL(path, perm string) error {
 		sysRoot = `C:\Windows`
 	}
 	cmd := exec.Command(filepath.Join(sysRoot, "System32", "icacls.exe"), path, "/inheritance:r",
-		"/grant:r", "Administrators:F", "SYSTEM:F", windowsServiceAccount+":"+perm)
+		"/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", windowsServiceAccount+":"+perm)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

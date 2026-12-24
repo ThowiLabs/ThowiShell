@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -293,8 +292,9 @@ func TestTunelesSensiblesYCaducidad(t *testing.T) {
 	}
 }
 
-// TS-11: semaforo de work conns y corte por inactividad.
-func TestWorkConnsLimiteEInactividad(t *testing.T) {
+// TS-11: semaforo de work conns (sin plazo de handshake ni de
+// inactividad: las del pool quedan aparcadas, ver gradio.go).
+func TestWorkConnsLimite(t *testing.T) {
 	sem := make(chan struct{}, 2)
 	r1, ok1 := tryAcquireWork(sem)
 	_, ok2 := tryAcquireWork(sem)
@@ -310,31 +310,6 @@ func TestWorkConnsLimiteEInactividad(t *testing.T) {
 		t.Fatalf("maxWorkConns fuera de rango: %d", maxWorkConns)
 	}
 
-	oldTTL, oldCheck := workIdleTTL, workIdleCheckPeriod
-	workIdleTTL, workIdleCheckPeriod = 150*time.Millisecond, 20*time.Millisecond
-	defer func() { workIdleTTL, workIdleCheckPeriod = oldTTL, oldCheck }()
-	local, localPeer := net.Pipe()
-	remote, remotePeer := net.Pipe()
-	done := make(chan struct{})
-	go func() {
-		joinWithIdleTimeout(local, remote, remote)
-		close(done)
-	}()
-	// Pasan datos en ambos sentidos.
-	go func() { _, _ = localPeer.Write([]byte("hola")) }()
-	buf := make([]byte, 4)
-	_ = remotePeer.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.ReadFull(remotePeer, buf); err != nil || string(buf) != "hola" {
-		t.Fatalf("datos: %q %v", buf, err)
-	}
-	// Sin actividad, se corta solo.
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("la conexion inactiva no se corto")
-	}
-	localPeer.Close()
-	remotePeer.Close()
 }
 
 // TS-12: limite global y cooldown del speedtest.

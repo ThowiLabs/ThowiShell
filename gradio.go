@@ -27,7 +27,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	frpcrypto "github.com/fatedier/golib/crypto"
@@ -324,16 +323,14 @@ func gradioSession(ctx context.Context, srv gradioServer, localAddr, proxy strin
 	}
 }
 
-// Limites de work conns por tunel: concurrencia maxima, plazo para
-// completar el handshake FRP y plazo de inactividad una vez
-// empalmada (una conexion que no mueve bytes no retiene FD para
-// siempre). Son variables para poder bajarlas en tests.
-var (
-	maxWorkConns        = 64
-	workHandshakeTTL    = 10 * time.Second
-	workIdleTTL         = 5 * time.Minute
-	workIdleCheckPeriod = 30 * time.Second
-)
+// Limite de work conns por tunel: concurrencia maxima. Sin plazo
+// de handshake ni de inactividad, como en ThowiLabs-MCP: las work
+// conns del pool (PoolCount) quedan aparcadas en el servidor hasta
+// la proxima peticion publica (minutos u horas); cerrarlas a los
+// 10 s dejaba conexiones muertas en el pool del relay y la URL
+// publica daba el 404 de Gradio con el control vivo (tunel zombi).
+// Al cancelar la sesion se cierra el yamux y caen todas.
+var maxWorkConns = 64
 
 // tryAcquireWork toma un hueco del semaforo de work conns sin
 // bloquear: sin hueco, la peticion se descarta.
@@ -353,9 +350,8 @@ func gradioWorkConn(ctx context.Context, mux *yamux.Session, runID, localAddr st
 		return
 	}
 	defer stream.Close()
-	// Handshake con plazo: un relay que no responde no cuelga la
-	// goroutine ni el hueco del semaforo.
-	_ = stream.SetDeadline(time.Now().Add(workHandshakeTTL))
+	// Sin deadline: esta work conn puede quedar aparcada en el
+	// pool del servidor hasta la proxima peticion publica.
 	if err := frpCtl.WriteMsg(stream, &frpNewWorkConn{RunID: runID}); err != nil {
 		return
 	}
@@ -363,7 +359,6 @@ func gradioWorkConn(ctx context.Context, mux *yamux.Session, runID, localAddr st
 	if err := frpCtl.ReadMsgInto(stream, &started); err != nil || started.Error != "" {
 		return
 	}
-	_ = stream.SetDeadline(time.Time{})
 	local, err := (&net.Dialer{Timeout: 8 * time.Second}).DialContext(ctx, "tcp", localAddr)
 	if err != nil {
 		return
@@ -373,80 +368,5 @@ func gradioWorkConn(ctx context.Context, mux *yamux.Session, runID, localAddr st
 	if err != nil {
 		return
 	}
-	joinWithIdleTimeout(local, frpio.WithCompression(remote), stream)
-}
-
-// activityConn cuenta bytes movidos para detectar inactividad.
-type activityConn struct {
-	net.Conn
-	last *atomic.Int64
-}
-
-func (c activityConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
-	}
-	return n, err
-}
-
-func (c activityConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
-	}
-	return n, err
-}
-
-// joinWithIdleTimeout empalma local<->remoto y corta ambas puntas
-// si no se mueve ningun byte durante workIdleTTL. extra es el
-// stream yamux subyacente, para cerrarlo tambien al cortar.
-func joinWithIdleTimeout(local net.Conn, remote io.ReadWriteCloser, extra io.Closer) {
-	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		t := time.NewTicker(workIdleCheckPeriod)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case now := <-t.C:
-				if now.Sub(time.Unix(0, last.Load())) >= workIdleTTL {
-					local.Close()
-					remote.Close()
-					if extra != nil {
-						extra.Close()
-					}
-					return
-				}
-			}
-		}
-	}()
-	frpio.Join(activityConn{local, &last}, activityReaderWriter{remote, &last})
-}
-
-// activityReaderWriter igual que activityConn para el lado remoto,
-// que tras cifrado/compresion ya no es net.Conn.
-type activityReaderWriter struct {
-	io.ReadWriteCloser
-	last *atomic.Int64
-}
-
-func (c activityReaderWriter) Read(b []byte) (int, error) {
-	n, err := c.ReadWriteCloser.Read(b)
-	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
-	}
-	return n, err
-}
-
-func (c activityReaderWriter) Write(b []byte) (int, error) {
-	n, err := c.ReadWriteCloser.Write(b)
-	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
-	}
-	return n, err
+	frpio.Join(local, frpio.WithCompression(remote))
 }

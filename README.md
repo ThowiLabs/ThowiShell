@@ -393,9 +393,30 @@ necesita webhook ni abrir puertos.
 
 Todo lo que entra (lo que escribes al bot) y todo lo que sale
 (`telegram_send`, `telegram_send_file` y las respuestas automaticas
-del bot) queda guardado en la tabla `telegram_messages`, sin limite
-ni limpieza. El codigo de `/pair` se guarda enmascarado
-(`/pair ******`), nunca en claro.
+del bot) queda guardado en la tabla `telegram_messages`. El codigo
+de `/pair` se guarda enmascarado (`/pair ******`), nunca en claro.
+
+**Retencion**: al guardar un mensaje nuevo se borran solos los
+viejos que pasen del limite: por defecto se conservan los
+**ultimos 500**. Se cambia en **Modulos > Telegram** (boton
+**Limite del historial**, 0 = sin limite; al bajarlo la poda se
+aplica en el acto) o con `TELEGRAM_HISTORY_LIMIT` en `.env` (manda
+lo del panel si lo tocaste). Para borrarlo todo de golpe: boton
+**Vaciar historial** en la misma tarjeta (con confirmacion) o la
+herramienta MCP **`telegram_messages_clear`**.
+
+**Multimedia sin almacenar**: de fotos, documentos, audios, videos
+y notas de voz solo se guardan `file_id` y metadatos (nombre,
+tamano, mime), nunca el archivo: ThowiShell es intermediario. Para
+bajarlo, el agente llama **`telegram_download_file`** con el `id`
+del mensaje en el historial (o el `file_id` suelto) y recibe un
+**enlace temporal de 1 hora**; al abrirlo, ThowiShell pide el
+archivo a Telegram en ese momento (`getFile` + descarga) y lo
+transmite tal cual, sin guardarlo en disco ni en BD (en BD solo va
+el hash del token del enlace). Tambien vale descargar con el token
+de consulta: `GET /modules/telegram/file?token=...&id=<id>` (o
+`file_id=<file_id>`), mismo token y limite por IP que la consulta.
+Limite de la Bot API para descargar: **20 MiB por archivo**.
 
 La URL de consulta, con un token largo para leer ese historial sin
 iniciar sesion, pensada para un hook o un agente externo, se genera
@@ -414,8 +435,8 @@ el panel.
   tunel activo al puerto de ThowiShell; desde el panel, si no hay,
   el host desde el que lo abriste (solo vale desde tu red); por MCP,
   si no hay base, se crea un tunel propio reutilizable.
-- Quien tenga la URL puede leer el historial completo: tratala como
-  una contrasena.
+- Quien tenga la URL puede leer el historial conservado y bajar
+  su multimedia: tratala como una contrasena.
 
 El endpoint es `GET /modules/telegram/messages?token=...` (tambien
 acepta el token en `Authorization: Bearer ...`). Sin token valido
@@ -432,8 +453,9 @@ La respuesta trae `messages`, `next_cursor`, `has_more` y `count`.
 Cada mensaje lleva `id` (el cursor), `update_id`, `message_id`,
 `chat_id`, `chat_name`, `direction` (`in` lo escribiste tu, `out`
 lo mando el bot), `from_bot`, `from_id`, `from_name`, `text`,
-`type` (`text`, `document`, `photo`, `voice`...), `file_id` y
-`file_name` si hay adjunto, y `date`/`created_at` en unix. Para no
+`type` (`text`, `document`, `photo`, `voice`...), `file_id`,
+`file_name`, `file_size` y `mime_type` si hay adjunto, y
+`date`/`created_at` en unix. Para no
 responderse a si mismo, un agente debe **ignorar todo lo que sea
 `direction="out"` o `from_bot=true`**.
 

@@ -4,9 +4,14 @@ package telegram
 //
 // Todo lo que entra por el long polling y todo lo que sale por
 // telegram_send / telegram_send_file (y las respuestas automaticas
-// del bot) queda en la tabla propia telegram_messages, sin limite ni
-// limpieza: es el historial completo del chat. El codigo de /pair se
-// guarda enmascarado, nunca en claro.
+// del bot) queda en la tabla propia telegram_messages. Retencion:
+// al guardar uno nuevo se borran los viejos que pasen del limite
+// (defecto los ultimos 500; configurable en el panel o con
+// TELEGRAM_HISTORY_LIMIT en .env, 0 = sin limite) y el historial se
+// puede vaciar a mano desde el panel o con telegram_messages_clear.
+// De la multimedia solo van file_id y metadatos, nunca el archivo
+// (ver files.go). El codigo de /pair se guarda enmascarado, nunca
+// en claro.
 //
 // La URL de consulta se genera desde el panel o por MCP con
 // telegram_messages_url: un token largo
@@ -28,6 +33,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +43,10 @@ import (
 const (
 	claveHashConsulta  = "query_token_hash"
 	claveFechaConsulta = "query_token_created"
+	claveLimiteHist    = "history_limit"
 	limiteMaxConsulta  = 500 // mensajes por respuesta, como maximo
+	limiteHistDefecto  = 500 // mensajes conservados si no se configura
+	limiteHistMaximo   = 100000
 
 	// Limite por IP del endpoint publico: peticiones totales por
 	// minuto (un hook que consulta cada pocos segundos va sobrado) y
@@ -73,6 +82,8 @@ type mensajeGuardado struct {
 	Type      string `json:"type"`
 	FileID    string `json:"file_id,omitempty"`
 	FileName  string `json:"file_name,omitempty"`
+	FileSize  int64  `json:"file_size,omitempty"`
+	MimeType  string `json:"mime_type,omitempty"`
 	Date      int64  `json:"date"`
 	CreatedAt int64  `json:"created_at"`
 }
@@ -92,11 +103,65 @@ func (m *module) crearTablaMensajes() error {
 		type TEXT NOT NULL DEFAULT 'text',
 		file_id TEXT NOT NULL DEFAULT '',
 		file_name TEXT NOT NULL DEFAULT '',
+		file_size INTEGER NOT NULL DEFAULT 0,
+		mime_type TEXT NOT NULL DEFAULT '',
 		date INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL DEFAULT 0);
 		CREATE UNIQUE INDEX IF NOT EXISTS telegram_messages_update
 			ON telegram_messages(update_id) WHERE update_id>0`)
-	return err
+	if err != nil {
+		return err
+	}
+	// Columnas anadidas despues: en BD viejas no existen todavia.
+	for _, col := range []string{
+		`ALTER TABLE telegram_messages ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE telegram_messages ADD COLUMN mime_type TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = m.core.DB().Exec(col) // si ya existe, error ignorado
+	}
+	return nil
+}
+
+// limiteHistorial: cuantos mensajes se conservan. Manda lo guardado
+// en el panel; si no, TELEGRAM_HISTORY_LIMIT de .env; si no, 500.
+// 0 = sin limite (no se borra nada solo).
+func (m *module) limiteHistorial() int {
+	if v := m.get(claveLimiteHist); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	if v := os.Getenv("TELEGRAM_HISTORY_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return limiteHistDefecto
+}
+
+// podarHistorial borra los mensajes viejos que pasen del limite,
+// quedandose con los ultimos. Se llama tras guardar uno nuevo y al
+// arrancar (para limpiar historiales de antes de la retencion).
+func (m *module) podarHistorial() {
+	limite := m.limiteHistorial()
+	if limite <= 0 || m.core == nil {
+		return
+	}
+	if _, err := m.core.DB().Exec(`DELETE FROM telegram_messages
+		WHERE id NOT IN (SELECT id FROM telegram_messages ORDER BY id DESC LIMIT ?)`,
+		limite); err != nil {
+		m.core.Logf("telegram: podar historial: %v", err)
+	}
+}
+
+// vaciarHistorial borra todo el historial y dice cuantos habia.
+func (m *module) vaciarHistorial() (int64, error) {
+	res, err := m.core.DB().Exec(`DELETE FROM telegram_messages`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // registrarMensaje guarda una fila. Un entrante repetido (mismo
@@ -123,14 +188,16 @@ func (m *module) registrarMensaje(msg mensajeGuardado) {
 	}
 	_, err := m.core.DB().Exec(`INSERT OR IGNORE INTO telegram_messages
 		(update_id,message_id,chat_id,chat_name,direction,from_bot,from_id,from_name,
-		 text,type,file_id,file_name,date,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 text,type,file_id,file_name,file_size,mime_type,date,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		msg.UpdateID, msg.MessageID, msg.ChatID, msg.ChatName, msg.Direction, fromBot,
 		msg.FromID, msg.FromName, msg.Text, msg.Type, msg.FileID, msg.FileName,
-		msg.Date, msg.CreatedAt)
+		msg.FileSize, msg.MimeType, msg.Date, msg.CreatedAt)
 	if err != nil {
 		m.core.Logf("telegram: guardar mensaje: %v", err)
+		return
 	}
+	m.podarHistorial()
 }
 
 func (m *module) totalMensajes() int64 {
@@ -197,21 +264,26 @@ func mensajeEntrante(u update) mensajeGuardado {
 		salida.FromBot = msg.From.IsBot
 		salida.FromName = nombreUsuario(msg.From)
 	}
+	archivo := func(tipo string, a *tgArchivo) {
+		salida.Type, salida.FileID, salida.FileName = tipo, a.FileID, a.FileName
+		salida.FileSize, salida.MimeType = a.FileSize, a.MimeType
+	}
 	switch {
 	case msg.Document != nil:
-		salida.Type, salida.FileID, salida.FileName = "document", msg.Document.FileID, msg.Document.FileName
+		archivo("document", msg.Document)
 	case len(msg.Photo) > 0:
-		salida.Type, salida.FileID = "photo", msg.Photo[len(msg.Photo)-1].FileID
+		foto := msg.Photo[len(msg.Photo)-1]
+		salida.Type, salida.FileID, salida.FileSize = "photo", foto.FileID, foto.FileSize
 	case msg.Voice != nil:
-		salida.Type, salida.FileID = "voice", msg.Voice.FileID
+		archivo("voice", msg.Voice)
 	case msg.Audio != nil:
-		salida.Type, salida.FileID, salida.FileName = "audio", msg.Audio.FileID, msg.Audio.FileName
+		archivo("audio", msg.Audio)
 	case msg.Video != nil:
-		salida.Type, salida.FileID, salida.FileName = "video", msg.Video.FileID, msg.Video.FileName
+		archivo("video", msg.Video)
 	case msg.Animation != nil:
-		salida.Type, salida.FileID, salida.FileName = "animation", msg.Animation.FileID, msg.Animation.FileName
+		archivo("animation", msg.Animation)
 	case msg.Sticker != nil:
-		salida.Type, salida.FileID = "sticker", msg.Sticker.FileID
+		archivo("sticker", msg.Sticker)
 	case texto == "":
 		salida.Type = "otro"
 	}
@@ -438,7 +510,7 @@ type respuestaConsulta struct {
 }
 
 const columnasMensaje = `id,update_id,message_id,chat_id,chat_name,direction,from_bot,
-	from_id,from_name,text,type,file_id,file_name,date,created_at`
+	from_id,from_name,text,type,file_id,file_name,file_size,mime_type,date,created_at`
 
 func escanearMensajes(rows interface {
 	Next() bool
@@ -451,8 +523,8 @@ func escanearMensajes(rows interface {
 		var fromBot int
 		if err := rows.Scan(&msg.ID, &msg.UpdateID, &msg.MessageID, &msg.ChatID,
 			&msg.ChatName, &msg.Direction, &fromBot, &msg.FromID, &msg.FromName,
-			&msg.Text, &msg.Type, &msg.FileID, &msg.FileName, &msg.Date,
-			&msg.CreatedAt); err != nil {
+			&msg.Text, &msg.Type, &msg.FileID, &msg.FileName, &msg.FileSize,
+			&msg.MimeType, &msg.Date, &msg.CreatedAt); err != nil {
 			return nil, err
 		}
 		msg.FromBot = fromBot != 0
@@ -572,9 +644,14 @@ func (m *module) tarjetaConsulta(csrf string) string {
 	creada, activa := m.consultaActiva()
 	var b strings.Builder
 	b.WriteString(`<div class="card"><h2>Historial y URL de consulta</h2>`)
-	b.WriteString(`<p class="muted">Se guarda todo lo que entra y sale por el bot (` +
+	limite := m.limiteHistorial()
+	retencion := "sin limite"
+	if limite > 0 {
+		retencion = "se conservan los ultimos " + strconv.Itoa(limite)
+	}
+	b.WriteString(`<p class="muted">Se guarda lo que entra y sale por el bot (` +
 		strconv.FormatInt(m.totalMensajes(), 10) +
-		` mensajes). La URL de consulta deja leer ese historial en JSON sin login, para un hook o agente externo; el token solo se muestra al generarla.</p>`)
+		` mensajes, ` + retencion + `; al llegar uno nuevo se borran los viejos que sobren). De la multimedia solo se guarda el file_id, nunca el archivo. La URL de consulta deja leer ese historial en JSON sin login, para un hook o agente externo; el token solo se muestra al generarla.</p>`)
 	if activa {
 		fecha := ""
 		if creada > 0 {
@@ -599,8 +676,62 @@ func (m *module) tarjetaConsulta(csrf string) string {
 			"La URL dejara de responder y nadie podra leer el historial hasta generar otra. El historial guardado no se borra.",
 			"Revocar URL", iconRevocar, "danger"))
 	}
-	b.WriteString(`</div></div>`)
+	b.WriteString(`<button class="btn ghost" type="button" data-open-modal="modal-telegram-limite">` +
+		iconRegenerar + `Limite del historial</button>`)
+	b.WriteString(m.core.ConfirmButton("/modules/telegram/history/clear",
+		"Vaciar historial de Telegram",
+		"Se borraran todos los mensajes guardados del historial. La URL de consulta y el emparejamiento no se tocan. No se puede deshacer.",
+		"Vaciar historial", iconRevocar, "danger"))
+	b.WriteString(`</div>`)
+	b.WriteString(m.core.Modal("modal-telegram-limite", "Limite del historial", false,
+		`<form method="post" action="/modules/telegram/history/limit">`+
+			`<input type="hidden" name="_csrf" value="`+csrf+`">`+
+			`<label>Mensajes que se conservan (0 = sin limite)</label>`+
+			`<input name="limit" type="number" min="0" max="`+strconv.Itoa(limiteHistMaximo)+
+			`" value="`+strconv.Itoa(limite)+`" required>`+
+			`<p class="muted">Al guardar, los mensajes viejos que pasen del limite se borran en el acto.</p>`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">Guardar limite</button></div></form>`))
+	b.WriteString(`</div>`)
 	return b.String()
+}
+
+// guardarLimiteHistorial: POST del modal de limite. Al bajarlo, la
+// poda se aplica en el acto.
+func (m *module) guardarLimiteHistorial(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("limit")))
+	if err != nil || n < 0 || n > limiteHistMaximo {
+		m.redirect(w, r, "", "El limite debe ser un entero entre 0 (sin limite) y "+
+			strconv.Itoa(limiteHistMaximo)+".")
+		return
+	}
+	m.set(claveLimiteHist, strconv.Itoa(n))
+	m.podarHistorial()
+	if n == 0 {
+		m.redirect(w, r, "Historial sin limite: ya no se borra nada solo.", "")
+		return
+	}
+	m.redirect(w, r, "Se conservan los ultimos "+strconv.Itoa(n)+" mensajes.", "")
+}
+
+func (m *module) vaciarHistorialPanel(w http.ResponseWriter, r *http.Request) {
+	n, err := m.vaciarHistorial()
+	if err != nil {
+		m.redirect(w, r, "", "No se pudo vaciar: "+err.Error())
+		return
+	}
+	m.redirect(w, r, "Historial vaciado ("+strconv.FormatInt(n, 10)+" mensajes borrados).", "")
+}
+
+// toolMessagesClear es telegram_messages_clear: vacia el historial.
+func (m *module) toolMessagesClear(raw json.RawMessage) (string, bool) {
+	n, err := m.vaciarHistorial()
+	if err != nil {
+		return "no se pudo vaciar el historial: " + err.Error(), true
+	}
+	out, _ := json.Marshal(map[string]any{"ok": true, "deleted": n,
+		"nota": "Historial de Telegram vaciado. Los mensajes nuevos se seguiran guardando con la retencion configurada."})
+	return string(out), false
 }
 
 // modalConsulta muestra la URL recien generada, una sola vez, con

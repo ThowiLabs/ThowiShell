@@ -448,14 +448,20 @@ claro y oscuro.
   visible; nombre del bot confirmado con getMe), **Chat
   emparejado** (badge Emparejado, codigo `/pair 123456` en bloque
   `pre` con su hora limite, generar codigo y desemparejar) e
-  **Historial y URL de consulta** (contador de mensajes guardados,
-  badge URL activa/Sin URL con su fecha, boton Generar URL con
-  icono; la URL se muestra una sola vez en modal a todo el ancho
-  con input de solo lectura y boton copiar con palomita temporal;
-  regenerar y revocar son botones icono con confirmacion Material
-  que nombra la accion y avisa de que la anterior deja de valer).
-  El cliente MCP tambien la genera, regenera y revoca con
-  `telegram_messages_url` (devuelve la URL completa una sola vez).
+  **Historial y URL de consulta** (contador de mensajes guardados
+  y retencion vigente, badge URL activa/Sin URL con su fecha, boton
+  Generar URL con icono; la URL se muestra una sola vez en modal a
+  todo el ancho con input de solo lectura y boton copiar con
+  palomita temporal; regenerar y revocar son botones icono con
+  confirmacion Material que nombra la accion y avisa de que la
+  anterior deja de valer; **Limite del historial** abre modal con
+  el numero de mensajes que se conservan, 0 = sin limite, y
+  **Vaciar historial** pide confirmacion Material). El cliente MCP
+  tambien la genera, regenera y revoca con `telegram_messages_url`
+  (devuelve la URL completa una sola vez), vacia con
+  `telegram_messages_clear` y baja multimedia con
+  `telegram_download_file`: enlace temporal que transmite desde
+  Telegram sin almacenar el archivo.
 
 ## Secretos
 

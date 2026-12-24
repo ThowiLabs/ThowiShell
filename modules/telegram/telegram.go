@@ -60,7 +60,7 @@ func (m *module) Manifest() api.Manifest {
 		ID:          "telegram",
 		Name:        "Telegram",
 		Description: "Envia mensajes y archivos a tu chat de Telegram emparejado y guarda el historial entrante y saliente.",
-		Version:     "0.2.0",
+		Version:     "0.3.0",
 		Icon:        icon,
 	}
 }
@@ -77,6 +77,10 @@ func (m *module) Start(ctx context.Context, core api.Core) error {
 	if err := m.crearTablaMensajes(); err != nil {
 		return fmt.Errorf("tabla telegram_messages: %w", err)
 	}
+	if err := m.crearTablaEnlacesArchivo(); err != nil {
+		return fmt.Errorf("tabla telegram_file_links: %w", err)
+	}
+	m.podarHistorial() // limpia historiales de antes de la retencion
 	go m.poll(ctx)
 	return nil
 }
@@ -102,9 +106,14 @@ func (m *module) Routes() []api.Route {
 		{Method: "POST", Path: "/modules/telegram/unpair", Handler: m.unpair},
 		{Method: "POST", Path: "/modules/telegram/query", Handler: m.generarConsulta},
 		{Method: "POST", Path: "/modules/telegram/query/revoke", Handler: m.revocarConsulta},
+		{Method: "POST", Path: "/modules/telegram/history/limit", Handler: m.guardarLimiteHistorial},
+		{Method: "POST", Path: "/modules/telegram/history/clear", Handler: m.vaciarHistorialPanel},
 		// Publica sin sesion: la protege su token (hash en BD, 404 si
 		// no vale, limite por IP). Ver messages.go.
 		{Method: "GET", Path: "/modules/telegram/messages", Public: true, Handler: m.mensajesPublicos},
+		// Publica sin sesion: dtoken temporal o token de consulta.
+		// Transmite la multimedia desde Telegram sin almacenarla.
+		{Method: "GET", Path: "/modules/telegram/file", Public: true, Handler: m.archivoPublico},
 	}
 }
 
@@ -125,6 +134,17 @@ func (m *module) Tools() []api.Tool {
 				"action": map[string]any{"type": "string", "enum": []string{"generate", "revoke"}},
 				"base":   str}},
 			Call: m.toolMessagesURL},
+		{Name: "telegram_messages_clear",
+			Description: "Vacia el historial de mensajes de Telegram guardado en ThowiShell y dice cuantos borro. El historial se poda solo segun la retencion (defecto ultimos 500, configurable en el panel Modulos > Telegram); usa esto solo si el usuario pide borrarlo todo o para empezar de cero. No toca el emparejamiento ni la URL de consulta.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			Call:        m.toolMessagesClear},
+		{Name: "telegram_download_file",
+			Description: "Descarga la multimedia que mandaron al bot (foto, documento, audio, video, voz) sin que ThowiShell la almacene: pasa id (el id del mensaje en el historial de la URL de consulta) o file_id, y devuelve un enlace temporal de 1 hora; al abrirlo, ThowiShell pide el archivo a Telegram en ese momento (getFile) y lo transmite tal cual, sin guardarlo en disco. Descarga ese enlace con curl o tu cliente HTTP. Limite de la Bot API: 20 MiB por archivo. base opcional fuerza la base del enlace.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{
+				"id":      map[string]any{"type": "integer"},
+				"file_id": str,
+				"base":    str}},
+			Call: m.toolDownloadFile},
 	}
 }
 
@@ -368,6 +388,8 @@ type tgUser struct {
 type tgArchivo struct {
 	FileID   string `json:"file_id"`
 	FileName string `json:"file_name"`
+	FileSize int64  `json:"file_size"`
+	MimeType string `json:"mime_type"`
 }
 
 type tgMensaje struct {
@@ -379,7 +401,8 @@ type tgMensaje struct {
 	From      *tgUser    `json:"from"`
 	Document  *tgArchivo `json:"document"`
 	Photo     []struct {
-		FileID string `json:"file_id"`
+		FileID   string `json:"file_id"`
+		FileSize int64  `json:"file_size"`
 	} `json:"photo"`
 	Voice     *tgArchivo `json:"voice"`
 	Audio     *tgArchivo `json:"audio"`

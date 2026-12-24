@@ -79,6 +79,12 @@ type apiFalsa struct {
 
 func (a *apiFalsa) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Descarga de archivo: /file/bot<token>/documents/nota.pdf
+		if strings.Contains(r.URL.Path, "/file/bot") {
+			w.Header().Set("Content-Type", "application/pdf")
+			fmt.Fprint(w, "contenido-del-archivo")
+			return
+		}
 		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		a.siguiente++
 		switch method {
@@ -101,6 +107,14 @@ func (a *apiFalsa) handler() http.Handler {
 			out, _ := json.Marshal(a.updates)
 			a.updates = nil
 			fmt.Fprintf(w, `{"ok":true,"result":%s}`, out)
+		case "getFile":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["file_id"] == "file-grande" {
+				fmt.Fprint(w, `{"ok":true,"result":{"file_id":"file-grande","file_size":30000000,"file_path":"documents/grande.bin"}}`)
+				return
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"file_id":%q,"file_size":21,"file_path":"documents/nota.pdf"}}`, body["file_id"])
 		case "getMe":
 			fmt.Fprint(w, `{"ok":true,"result":{"username":"thowishell_bot"}}`)
 		default:

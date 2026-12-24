@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -75,8 +76,10 @@ func readTermFrame(r io.Reader) (byte, []byte, error) {
 // helperStatus es el estado vivo que reporta el ayudante.
 type helperStatus struct {
 	PID     int    `json:"pid"`
-	Proceso string `json:"proceso"` // proceso en primer plano si se sabe
-	Ocupado bool   `json:"ocupado"` // hay un comando corriendo, no solo la shell
+	Shell   string `json:"shell,omitempty"` // shell que se intento arrancar
+	Diag    string `json:"diag,omitempty"`  // por que termino, si fue pronto
+	Proceso string `json:"proceso"`         // proceso en primer plano si se sabe
+	Ocupado bool   `json:"ocupado"`         // hay un comando corriendo, no solo la shell
 	CWD     string `json:"cwd"`
 	Total   int64  `json:"total"`
 	Exited  bool   `json:"exited"`
@@ -98,6 +101,8 @@ func init() {
 
 type termHelper struct {
 	proc       ptyProc
+	shellPath  string
+	exitDiag   string
 	token      string
 	scrollPath string
 	ttl        time.Duration
@@ -140,8 +145,16 @@ func runTermHelper(args []string) error {
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
 		cwd, _ = os.UserHomeDir()
 	}
-	proc, err := startPTY(resolveShell(*fShell), cwd, baseEnv(true), *fCols, *fRows)
+	shell := resolveShell(*fShell)
+	started := time.Now()
+	proc, err := startPTY(shell, cwd, baseEnv(true), *fCols, *fRows)
 	if err != nil {
+		// Que no quede un «no arranco» generico: el error exacto va
+		// al archivo ready (el principal lo devuelve al panel), al
+		// scrollback de la sesion y al log del ayudante.
+		err = fmt.Errorf("no se pudo arrancar la shell %s en %q: %w", shell.Path, cwd, err)
+		writeReadyError(*fReady, err.Error())
+		writeScrollData(*fScroll, 0, []byte("\r\n\x1b[38;5;244m— "+err.Error()+" —\x1b[0m\r\n"))
 		return err
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -150,7 +163,7 @@ func runTermHelper(args []string) error {
 		_ = proc.Close()
 		return err
 	}
-	h := &termHelper{proc: proc, token: token, scrollPath: *fScroll,
+	h := &termHelper{proc: proc, shellPath: shell.Path, token: token, scrollPath: *fScroll,
 		cols: *fCols, rows: *fRows, lastClient: time.Now(), lastOutput: time.Now()}
 	if *fTTL > 0 {
 		h.ttl = time.Duration(*fTTL) * time.Hour
@@ -164,13 +177,24 @@ func runTermHelper(args []string) error {
 	}
 	go h.pump()
 	go func() {
-		_ = proc.Wait()
+		waitErr := proc.Wait()
 		proc.finish()
+		// Margen para que el pump drene la salida final antes de
+		// contar bytes y avisar del fin.
+		time.Sleep(200 * time.Millisecond)
 		h.mu.Lock()
 		h.exited = true
+		total := h.total
 		h.mu.Unlock()
+		diag := diagSalidaShell(shell.Path, time.Since(started), total, waitErr)
+		if diag != "" {
+			fmt.Fprintln(os.Stderr, "term-helper:", diag)
+			h.mu.Lock()
+			h.exitDiag = diag
+			h.mu.Unlock()
+		}
 		h.writeScroll()
-		h.send('E', nil)
+		h.send('E', []byte(diag))
 		// Margen para que el principal reciba el fin y el ultimo
 		// trozo; despues el ayudante ya no tiene nada que guardar
 		// (el historial queda en el archivo de scrollback y SQLite).
@@ -238,7 +262,8 @@ func (h *termHelper) status() helperStatus {
 	if proceso == "" {
 		proceso = "shell"
 	}
-	return helperStatus{PID: h.proc.Pid(), Proceso: proceso, Ocupado: ocupado,
+	return helperStatus{PID: h.proc.Pid(), Shell: h.shellPath, Diag: h.exitDiag,
+		Proceso: proceso, Ocupado: ocupado,
 		CWD: cwd, Total: h.total, Exited: h.exited, Cols: h.cols, Rows: h.rows}
 }
 
@@ -261,7 +286,7 @@ func (h *termHelper) serve(conn net.Conn) {
 	h.client = conn
 	h.lastClient = time.Now()
 	replay := append([]byte{}, h.buffer...)
-	total, exited := h.total, h.exited
+	total, exited, exitDiag := h.total, h.exited, h.exitDiag
 	h.mu.Unlock()
 	if old != nil && old != conn {
 		_ = old.Close()
@@ -278,7 +303,7 @@ func (h *termHelper) serve(conn net.Conn) {
 		err = writeTermFrame(conn, 'D', p)
 	}
 	if err == nil && exited {
-		err = writeTermFrame(conn, 'E', nil)
+		err = writeTermFrame(conn, 'E', []byte(exitDiag))
 	}
 	h.clientMu.Unlock()
 	if err != nil {
@@ -354,21 +379,72 @@ func (h *termHelper) housekeep() {
 
 // writeScroll guarda [total uint64 BE][buffer] de forma atomica.
 func (h *termHelper) writeScroll() {
-	if h.scrollPath == "" {
+	h.mu.Lock()
+	buffer := append([]byte{}, h.buffer...)
+	total := h.total
+	h.mu.Unlock()
+	writeScrollData(h.scrollPath, total, buffer)
+}
+
+func writeScrollData(path string, total int64, buffer []byte) {
+	if path == "" {
 		return
 	}
-	h.mu.Lock()
-	data := make([]byte, 8, 8+len(h.buffer))
-	binary.BigEndian.PutUint64(data, uint64(h.total))
-	data = append(data, h.buffer...)
-	h.mu.Unlock()
-	tmp := h.scrollPath + ".tmp"
-	if err := os.MkdirAll(filepath.Dir(h.scrollPath), 0o700); err != nil {
+	data := make([]byte, 8, 8+len(buffer))
+	binary.BigEndian.PutUint64(data, uint64(total))
+	data = append(data, buffer...)
+	tmp := path + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return
 	}
 	if err := os.WriteFile(tmp, data, 0o600); err == nil {
-		_ = os.Rename(tmp, h.scrollPath)
+		_ = os.Rename(tmp, path)
 	}
+}
+
+// writeReadyError anuncia en el archivo ready que el ayudante no
+// pudo arrancar la shell, con el error exacto, para que el
+// principal lo devuelva al panel en vez de esperar al timeout.
+func writeReadyError(readyPath, msg string) {
+	if readyPath == "" {
+		return
+	}
+	data, _ := json.Marshal(map[string]any{"error": msg})
+	tmp := readyPath + ".tmp"
+	if err := os.MkdirAll(filepath.Dir(readyPath), 0o700); err != nil {
+		return
+	}
+	if err := os.WriteFile(tmp, data, 0o600); err == nil {
+		_ = os.Rename(tmp, readyPath)
+	}
+}
+
+// colaLog devuelve el final del log del ayudante para incluirlo en
+// el error que ve el panel cuando el ayudante ni anuncia ready.
+func colaLog(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return "(sin log en " + path + ")"
+	}
+	if len(data) > 2048 {
+		data = data[len(data)-2048:]
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// diagSalidaShell explica una shell que termino demasiado pronto o
+// sin imprimir nada; una salida normal tras trabajar no necesita
+// aviso (devuelve "").
+func diagSalidaShell(shellPath string, dur time.Duration, total int64, waitErr error) string {
+	if dur >= 5*time.Second && total > 0 {
+		return ""
+	}
+	resultado := "codigo de salida 0"
+	if waitErr != nil {
+		resultado = waitErr.Error()
+	}
+	return fmt.Sprintf("la shell %s termino tras %s (%s, %d bytes de salida); revisa el log de la sesion en data/term/",
+		shellPath, dur.Round(time.Millisecond), resultado, total)
 }
 
 func readScrollFile(path string) (buffer []byte, total int64, ok bool) {
@@ -425,6 +501,7 @@ func dialHelper(addr, token string) (*termLink, helperStatus, []byte, error) {
 			replay = payload[8:]
 		} else if err == nil && tipo == 'E' {
 			st.Exited = true
+			st.Diag = string(payload)
 		} else if err != nil {
 			// Sin replay legible no se puede reenganchar con
 			// fiabilidad: mejor restaurar desde SQLite.

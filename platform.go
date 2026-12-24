@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -171,11 +172,14 @@ func baseEnv(term bool) []string {
 		env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 	}
 	if runtime.GOOS == "windows" {
-		keys := []string{"PATH", "SystemRoot", "windir", "ComSpec", "PATHEXT",
+		keys := []string{"PATH", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT",
 			"TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME",
-			"COMPUTERNAME", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
-			"ProgramFiles(x86)", "ProgramData", "PSModulePath",
-			"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}
+			"USERDOMAIN", "COMPUTERNAME", "APPDATA", "LOCALAPPDATA", "ProgramFiles",
+			"ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+			"CommonProgramFiles(x86)", "CommonProgramW6432", "ProgramData",
+			"ALLUSERSPROFILE", "PUBLIC", "DriverData", "OS", "PSModulePath",
+			"NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+			"PROCESSOR_LEVEL", "PROCESSOR_REVISION"}
 		for _, k := range keys {
 			if v := os.Getenv(k); v != "" {
 				env = append(env, k+"="+v)
@@ -206,6 +210,18 @@ func baseEnv(term bool) []string {
 		env = append(env, "HOME="+home)
 	}
 	return env
+}
+
+// sortEnv ordena K=V por nombre sin distinguir mayusculas: el
+// bloque de entorno de CreateProcess en Windows debe ir ordenado.
+func sortEnv(env []string) []string {
+	out := append([]string{}, env...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ki, _, _ := strings.Cut(out[i], "=")
+		kj, _, _ := strings.Cut(out[j], "=")
+		return strings.ToUpper(ki) < strings.ToUpper(kj)
+	})
+	return out
 }
 
 // mergeEnv une listas K=V sin duplicados: la ultima gana (los

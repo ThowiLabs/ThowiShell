@@ -188,6 +188,10 @@ túneles, descargas, OAuth, panel) es idéntico.
 .\thowishell.exe -user admin -pass "tu-clave" -port 8080
 ```
 
+Si una terminal no abre o la shell termina al instante, la propia
+pestaña muestra qué shell se intentó arrancar y el error exacto, y el
+detalle queda en el log de la sesión dentro de `data/term/`.
+
 La primera vez Windows puede pedir permiso de firewall para escuchar
 en el puerto. Para acceso total a la máquina, ejecútalo como
 administrador; si no, la terminal y las herramientas tienen los

@@ -35,7 +35,26 @@ func (p *conptyProc) Read(b []byte) (int, error)  { return p.outR.Read(b) }
 func (p *conptyProc) Write(b []byte) (int, error) { return p.inW.Write(b) }
 
 func (p *conptyProc) Resize(cols, rows int) error {
+	cols, rows = clampConPTYSize(cols, rows)
 	return windows.ResizePseudoConsole(p.hpc, windows.Coord{X: int16(cols), Y: int16(rows)})
+}
+
+// clampConPTYSize deja el tamano en el rango que acepta ConPTY
+// (COORD es int16: un cols enorme desbordaria a negativo).
+func clampConPTYSize(cols, rows int) (int, int) {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	if cols > 32767 {
+		cols = 32767
+	}
+	if rows > 32767 {
+		rows = 32767
+	}
+	return cols, rows
 }
 
 func (p *conptyProc) Pid() int { return int(p.pid) }
@@ -82,6 +101,7 @@ func (p *conptyProc) Close() error {
 
 // startPTY crea el ConPTY y arranca la shell pegada a el.
 func startPTY(shell shellSpec, cwd string, env []string, cols, rows int) (ptyProc, error) {
+	cols, rows = clampConPTYSize(cols, rows)
 	var inR, inW, outR, outW windows.Handle
 	if err := windows.CreatePipe(&inR, &inW, nil, 0); err != nil {
 		return nil, fmt.Errorf("terminal: pipe de entrada: %w", err)
@@ -122,6 +142,18 @@ func startPTY(shell shellSpec, cwd string, env []string, cols, rows int) (ptyPro
 	}
 	si := &windows.StartupInfoEx{ProcThreadAttributeList: attrs.List()}
 	si.Cb = uint32(unsafe.Sizeof(*si))
+	// Clave: sin STARTF_USESTDHANDLES, CreateProcess clona en la
+	// shell los handles estandar del ayudante cuando no son de
+	// consola (stdin = NUL, stdout/stderr = archivo de log), y esos
+	// ganan al pseudoconsola: la shell lee EOF al instante y sale
+	// sin imprimir nada en la terminal («sesion terminada» siempre).
+	// Con el flag y los handles a nulo, la inicializacion de consola
+	// enlaza el ConPTY como entrada/salida, como hace Windows
+	// Terminal.
+	si.Flags = windows.STARTF_USESTDHANDLES
+	si.StdInput = 0
+	si.StdOutput = 0
+	si.StdErr = 0
 
 	argv := append([]string{shell.Path}, shell.interactiveArgs()...)
 	quoted := make([]string, len(argv))
@@ -135,9 +167,10 @@ func startPTY(shell shellSpec, cwd string, env []string, cols, rows int) (ptyPro
 		windows.CloseHandle(outR)
 		return nil, err
 	}
-	// Bloque de entorno UTF-16: K=V\0K=V\0\0
+	// Bloque de entorno UTF-16: K=V\0K=V\0\0. Windows exige el
+	// bloque ordenado alfabeticamente por nombre.
 	var block []uint16
-	for _, kv := range env {
+	for _, kv := range sortEnv(env) {
 		u, err := windows.UTF16FromString(kv)
 		if err != nil {
 			continue
@@ -159,7 +192,7 @@ func startPTY(shell shellSpec, cwd string, env []string, cols, rows int) (ptyPro
 		windows.ClosePseudoConsole(hpc)
 		windows.CloseHandle(inW)
 		windows.CloseHandle(outR)
-		return nil, fmt.Errorf("terminal: arrancar %s: %w", shell.Path, err)
+		return nil, fmt.Errorf("terminal: arrancar %s en %q: %w", shell.Path, cwd, err)
 	}
 	_ = windows.CloseHandle(pi.Thread)
 	return &conptyProc{

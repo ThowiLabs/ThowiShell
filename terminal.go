@@ -265,6 +265,9 @@ func (m *termManager) attach(s *termSession) error {
 	}
 	s.dirty = true
 	s.mu.Unlock()
+	if st.Exited && st.Diag != "" {
+		m.appendNotice(s, st.Diag)
+	}
 	go m.pumpLink(s, link)
 	return nil
 }
@@ -326,17 +329,24 @@ func (m *termManager) spawnHelper(s *termSession, cols, rows int) error {
 	for time.Now().Before(deadline) {
 		if data, err := os.ReadFile(readyPath); err == nil {
 			var ready struct {
-				Addr string `json:"addr"`
+				Addr  string `json:"addr"`
+				Error string `json:"error"`
 			}
-			if json.Unmarshal(data, &ready) == nil && ready.Addr != "" {
-				addr = ready.Addr
-				break
+			if json.Unmarshal(data, &ready) == nil {
+				if ready.Error != "" {
+					return fmt.Errorf("%s", ready.Error)
+				}
+				if ready.Addr != "" {
+					addr = ready.Addr
+					break
+				}
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if addr == "" {
-		return fmt.Errorf("el ayudante de terminal no arranco")
+		return fmt.Errorf("el ayudante de terminal no arranco (shell %s); log: %s",
+			m.shell.Path, colaLog(filepath.Join(m.termDir(), s.id+".log")))
 	}
 	s.mu.Lock()
 	s.helperAddr, s.helperToken = addr, token
@@ -407,6 +417,9 @@ func (m *termManager) pumpLink(s *termSession, link *termLink) {
 				s.mu.Unlock()
 			}
 		case 'E':
+			if len(payload) > 0 {
+				m.appendNotice(s, string(payload))
+			}
 			s.mu.Lock()
 			s.estado = termTerminada
 			s.ocupado = false

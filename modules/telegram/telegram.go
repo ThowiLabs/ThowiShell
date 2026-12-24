@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,6 +199,23 @@ type apiResponse struct {
 	Result      json.RawMessage `json:"result"`
 }
 
+// reBotToken caza el token en URLs de la Bot API (bot<token>/metodo
+// y file/bot<token>/ruta) dentro de errores de red: http.Client los
+// incluye tal cual y acabarian en logs y salidas MCP.
+var reBotToken = regexp.MustCompile(`bot[^/\s"']+`)
+
+// sinToken redacta el token del bot de un texto de error.
+func sinToken(texto, tok string) string {
+	if tok != "" {
+		texto = strings.ReplaceAll(texto, tok, "***")
+	}
+	return reBotToken.ReplaceAllString(texto, "bot***")
+}
+
+func errSinToken(err error, tok string) error {
+	return fmt.Errorf("%s", sinToken(err.Error(), tok))
+}
+
 func (m *module) call(ctx context.Context, method string, payload any, out any) error {
 	tok, err := m.token()
 	if err != nil {
@@ -207,12 +225,12 @@ func (m *module) call(ctx context.Context, method string, payload any, out any) 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		m.apiBase+"/bot"+tok+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errSinToken(err, tok)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Telegram no responde: %w", err)
+		return fmt.Errorf("Telegram no responde: %s", sinToken(err.Error(), tok))
 	}
 	defer resp.Body.Close()
 	return decodeAPI(resp, out)
@@ -338,12 +356,12 @@ func (m *module) toolSendFile(raw json.RawMessage) (string, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		m.apiBase+"/bot"+tok+"/sendDocument", &buf)
 	if err != nil {
-		return err.Error(), true
+		return errSinToken(err, tok).Error(), true
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return "Telegram no responde: " + err.Error(), true
+		return "Telegram no responde: " + sinToken(err.Error(), tok), true
 	}
 	defer resp.Body.Close()
 	var res struct {

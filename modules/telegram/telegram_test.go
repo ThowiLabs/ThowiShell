@@ -210,3 +210,36 @@ func TestSinTokenAvisaClaro(t *testing.T) {
 		t.Fatalf("status sin token: %q", m.Status())
 	}
 }
+
+// Los errores de red de http.Client incluyen la URL completa con el
+// token del bot; nunca deben llegar a logs ni a salidas MCP.
+func TestErroresSinToken(t *testing.T) {
+	m, core, _ := moduloDePrueba(t)
+	core.secret = "999:SECRETO-que-no-debe-salir"
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close() // puerto cerrado: el error trae la URL con el token
+	m.apiBase = url
+	m.client = &http.Client{}
+	var out any
+	err := m.call(context.Background(), "getUpdates", map[string]any{}, &out)
+	if err == nil {
+		t.Fatal("sin error con servidor cerrado")
+	}
+	if strings.Contains(err.Error(), "SECRETO") || strings.Contains(err.Error(), core.secret) {
+		t.Fatalf("el error filtra el token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bot***") {
+		t.Fatalf("el error no redacta bot<token>: %v", err)
+	}
+	if _, err := m.abrirArchivo(context.Background(), archivoTelegram{FilePath: "documents/x.pdf"}); err == nil ||
+		strings.Contains(err.Error(), "SECRETO") {
+		t.Fatalf("abrirArchivo filtra el token: %v", err)
+	}
+	if got := sinToken("Post https://api.telegram.org/bot999:SECRETO/getUpdates: EOF", ""); strings.Contains(got, "SECRETO") {
+		t.Fatalf("sinToken sin tok: %q", got)
+	}
+	if got := sinToken("token 999:SECRETO suelto", "999:SECRETO"); strings.Contains(got, "SECRETO") {
+		t.Fatalf("sinToken con tok: %q", got)
+	}
+}

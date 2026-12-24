@@ -86,11 +86,11 @@ func (m *module) abrirArchivo(ctx context.Context, info archivoTelegram) (*http.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		m.apiBase+"/file/bot"+tok+limpia, nil)
 	if err != nil {
-		return nil, err
+		return nil, errSinToken(err, tok)
 	}
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Telegram no responde: %w", err)
+		return nil, fmt.Errorf("Telegram no responde: %s", sinToken(err.Error(), tok))
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()

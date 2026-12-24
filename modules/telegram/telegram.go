@@ -1,0 +1,608 @@
+// Modulo Telegram: enviar mensajes y archivos a un chat emparejado.
+//
+// El token del bot vive como secreto permanente TELEGRAM_BOT_TOKEN
+// (se pega en el panel o se pide con secret_request; nunca se ve).
+// El emparejamiento: el panel genera un codigo de 6 digitos (10 min)
+// y el usuario manda "/pair 123456" al bot; el chat queda guardado
+// en la tabla telegram_state y es el destino de telegram_send y
+// telegram_send_file. Un hilo en segundo plano hace long polling de
+// getUpdates solo para escuchar el /pair (sin webhook ni puertos).
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ThowiLabs/thowishell/modules/api"
+)
+
+const (
+	secretName  = "TELEGRAM_BOT_TOKEN"
+	pairTTL     = 10 * time.Minute
+	maxFileSize = 50 << 20 // limite de la Bot API para bots
+	icon        = `<svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>`
+)
+
+func init() {
+	api.Register(&module{apiBase: "https://api.telegram.org", client: &http.Client{Timeout: 35 * time.Second}})
+}
+
+type module struct {
+	mu      sync.Mutex
+	core    api.Core
+	cancel  context.CancelFunc
+	apiBase string
+	client  *http.Client
+	botName string // cache de getMe para el panel
+}
+
+func (m *module) Manifest() api.Manifest {
+	return api.Manifest{
+		ID:          "telegram",
+		Name:        "Telegram",
+		Description: "Envia mensajes y archivos a tu chat de Telegram emparejado.",
+		Version:     "0.1.0",
+		Icon:        icon,
+	}
+}
+
+func (m *module) Start(ctx context.Context, core api.Core) error {
+	if _, err := core.DB().Exec(`CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)`); err != nil {
+		return fmt.Errorf("tabla telegram_state: %w", err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	m.mu.Lock()
+	m.core = core
+	m.cancel = cancel
+	m.mu.Unlock()
+	go m.poll(ctx)
+	return nil
+}
+
+func (m *module) Stop() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
+	}
+	return nil
+}
+
+func (m *module) Nav() []api.NavItem {
+	return []api.NavItem{{Href: "/modules/telegram", Icon: icon, Label: "Telegram"}}
+}
+
+func (m *module) Routes() []api.Route {
+	return []api.Route{
+		{Method: "GET", Path: "/modules/telegram", Handler: m.page},
+		{Method: "POST", Path: "/modules/telegram/token", Handler: m.saveToken},
+		{Method: "POST", Path: "/modules/telegram/token/delete", Handler: m.deleteToken},
+		{Method: "POST", Path: "/modules/telegram/pair", Handler: m.newPairCode},
+		{Method: "POST", Path: "/modules/telegram/unpair", Handler: m.unpair},
+	}
+}
+
+func (m *module) Tools() []api.Tool {
+	str := map[string]any{"type": "string"}
+	return []api.Tool{
+		{Name: "telegram_send",
+			Description: "Envia un mensaje de texto al chat de Telegram emparejado (modulo Telegram). Usalo para avisar al usuario de algo importante o cuando te pida mandarle algo por Telegram. Si falta el token del bot o el emparejamiento, el error dice que falta: no lo inventes, pide al usuario que lo configure en el panel Modulos > Telegram.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": str}, "required": []string{"text"}},
+			Call:        m.toolSend},
+		{Name: "telegram_send_file",
+			Description: "Envia un archivo (hasta 50 MiB) al chat de Telegram emparejado como documento, con caption opcional. Usalo para entregarle al usuario un archivo por Telegram cuando te lo pida.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"path": str, "caption": str}, "required": []string{"path"}},
+			Call:        m.toolSendFile},
+	}
+}
+
+func (m *module) Status() string {
+	if _, err := m.token(); err != nil {
+		return "sin token"
+	}
+	if _, name, ok := m.pairedChat(); ok {
+		if name != "" {
+			return "emparejado con " + name
+		}
+		return "emparejado"
+	}
+	return "sin emparejar"
+}
+
+// --- estado persistido ---
+
+func (m *module) get(key string) string {
+	var v string
+	_ = m.core.DB().QueryRow(`SELECT value FROM telegram_state WHERE key=?`, key).Scan(&v)
+	return v
+}
+
+func (m *module) set(key, value string) {
+	_, _ = m.core.DB().Exec(`INSERT INTO telegram_state(key,value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+}
+
+func (m *module) token() (string, error) {
+	tok, err := m.core.Secret(secretName)
+	if err != nil || strings.TrimSpace(tok) == "" {
+		return "", fmt.Errorf("falta el token del bot de Telegram: pegalo en el panel Modulos > Telegram (crea el bot con @BotFather) o pidelo con secret_request %s", secretName)
+	}
+	return strings.TrimSpace(tok), nil
+}
+
+func (m *module) pairedChat() (int64, string, bool) {
+	id, err := strconv.ParseInt(m.get("chat_id"), 10, 64)
+	if err != nil || id == 0 {
+		return 0, "", false
+	}
+	return id, m.get("chat_name"), true
+}
+
+// --- Bot API ---
+
+type apiResponse struct {
+	OK          bool            `json:"ok"`
+	Description string          `json:"description"`
+	Result      json.RawMessage `json:"result"`
+}
+
+func (m *module) call(ctx context.Context, method string, payload any, out any) error {
+	tok, err := m.token()
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		m.apiBase+"/bot"+tok+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("Telegram no responde: %w", err)
+	}
+	defer resp.Body.Close()
+	return decodeAPI(resp, out)
+}
+
+func decodeAPI(resp *http.Response, out any) error {
+	var ar apiResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&ar); err != nil {
+		return fmt.Errorf("respuesta de Telegram ilegible (HTTP %d)", resp.StatusCode)
+	}
+	if !ar.OK {
+		desc := ar.Description
+		if desc == "" {
+			desc = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		}
+		return fmt.Errorf("Telegram: %s", desc)
+	}
+	if out != nil {
+		return json.Unmarshal(ar.Result, out)
+	}
+	return nil
+}
+
+func (m *module) sendMessage(ctx context.Context, chatID int64, text string) (int64, error) {
+	var res struct {
+		MessageID int64 `json:"message_id"`
+	}
+	err := m.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text}, &res)
+	return res.MessageID, err
+}
+
+// destino resuelve token + chat o devuelve el error claro de que falta.
+func (m *module) destino() (int64, error) {
+	if _, err := m.token(); err != nil {
+		return 0, err
+	}
+	chatID, _, ok := m.pairedChat()
+	if !ok {
+		return 0, fmt.Errorf("Telegram sin emparejar: genera el codigo en el panel Modulos > Telegram y manda /pair CODIGO al bot")
+	}
+	return chatID, nil
+}
+
+func (m *module) toolSend(raw json.RawMessage) (string, bool) {
+	var args struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Text) == "" {
+		return "text es obligatorio", true
+	}
+	chatID, err := m.destino()
+	if err != nil {
+		return err.Error(), true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	// Telegram corta en 4096 caracteres por mensaje: trocea.
+	runes := []rune(args.Text)
+	var lastID int64
+	for len(runes) > 0 {
+		n := 4096
+		if len(runes) < n {
+			n = len(runes)
+		}
+		id, err := m.sendMessage(ctx, chatID, string(runes[:n]))
+		if err != nil {
+			return err.Error(), true
+		}
+		lastID = id
+		runes = runes[n:]
+	}
+	out, _ := json.Marshal(map[string]any{"ok": true, "chat_id": chatID, "message_id": lastID})
+	return string(out), false
+}
+
+func (m *module) toolSendFile(raw json.RawMessage) (string, bool) {
+	var args struct {
+		Path    string `json:"path"`
+		Caption string `json:"caption"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Path) == "" {
+		return "path es obligatorio", true
+	}
+	chatID, err := m.destino()
+	if err != nil {
+		return err.Error(), true
+	}
+	info, err := os.Stat(args.Path)
+	if err != nil {
+		return err.Error(), true
+	}
+	if info.IsDir() {
+		return "path es un directorio, no un archivo", true
+	}
+	if info.Size() > maxFileSize {
+		return fmt.Sprintf("archivo de %d bytes: la Bot API admite hasta 50 MiB; usa download_create", info.Size()), true
+	}
+	tok, _ := m.token()
+	f, err := os.Open(args.Path)
+	if err != nil {
+		return err.Error(), true
+	}
+	defer f.Close()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("chat_id", strconv.FormatInt(chatID, 10))
+	if args.Caption != "" {
+		_ = mw.WriteField("caption", args.Caption)
+	}
+	part, err := mw.CreateFormFile("document", filepath.Base(args.Path))
+	if err != nil {
+		return err.Error(), true
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return err.Error(), true
+	}
+	_ = mw.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		m.apiBase+"/bot"+tok+"/sendDocument", &buf)
+	if err != nil {
+		return err.Error(), true
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return "Telegram no responde: " + err.Error(), true
+	}
+	defer resp.Body.Close()
+	var res struct {
+		MessageID int64 `json:"message_id"`
+	}
+	if err := decodeAPI(resp, &res); err != nil {
+		return err.Error(), true
+	}
+	out, _ := json.Marshal(map[string]any{"ok": true, "chat_id": chatID, "message_id": res.MessageID, "archivo": filepath.Base(args.Path)})
+	return string(out), false
+}
+
+// --- emparejamiento por long polling ---
+
+type update struct {
+	UpdateID int64 `json:"update_id"`
+	Message  *struct {
+		Text string `json:"text"`
+		Chat struct {
+			ID        int64  `json:"id"`
+			Type      string `json:"type"`
+			Title     string `json:"title"`
+			Username  string `json:"username"`
+			FirstName string `json:"first_name"`
+		} `json:"chat"`
+	} `json:"message"`
+}
+
+// poll escucha getUpdates para el /pair. Sin token espera; los
+// errores de red reintentan con pausa. Muere con el contexto.
+func (m *module) poll(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := m.token(); err != nil {
+			if !sleepCtx(ctx, 10*time.Second) {
+				return
+			}
+			continue
+		}
+		offset, _ := strconv.ParseInt(m.get("update_offset"), 10, 64)
+		var updates []update
+		pollCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		err := m.call(pollCtx, "getUpdates", map[string]any{
+			"offset": offset, "timeout": 25, "allowed_updates": []string{"message"},
+		}, &updates)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			m.core.Logf("telegram: getUpdates: %v", err)
+			if !sleepCtx(ctx, 15*time.Second) {
+				return
+			}
+			continue
+		}
+		for _, u := range updates {
+			m.handleUpdate(ctx, u)
+			m.set("update_offset", strconv.FormatInt(u.UpdateID+1, 10))
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// handleUpdate procesa un mensaje: /pair CODIGO empareja ese chat.
+func (m *module) handleUpdate(ctx context.Context, u update) {
+	if u.Message == nil {
+		return
+	}
+	text := strings.TrimSpace(u.Message.Text)
+	chat := u.Message.Chat
+	if text == "/start" {
+		_, _ = m.sendMessage(ctx, chat.ID,
+			"ThowiShell: genera el codigo en el panel Modulos > Telegram y mandame /pair CODIGO para emparejar este chat.")
+		return
+	}
+	code, ok := strings.CutPrefix(text, "/pair ")
+	if !ok {
+		return
+	}
+	code = strings.TrimSpace(code)
+	want := m.get("pair_code")
+	expires, _ := strconv.ParseInt(m.get("pair_expires"), 10, 64)
+	if want == "" || code != want || time.Now().Unix() > expires {
+		_, _ = m.sendMessage(ctx, chat.ID, "Codigo invalido o vencido. Genera uno nuevo en el panel Modulos > Telegram.")
+		return
+	}
+	name := chat.Username
+	if name != "" {
+		name = "@" + name
+	} else if chat.Title != "" {
+		name = chat.Title
+	} else {
+		name = chat.FirstName
+	}
+	m.set("chat_id", strconv.FormatInt(chat.ID, 10))
+	m.set("chat_name", name)
+	m.set("pair_code", "")
+	m.set("pair_expires", "0")
+	m.core.Logf("telegram: chat emparejado %s (%d)", name, chat.ID)
+	_, _ = m.sendMessage(ctx, chat.ID, "Listo: este chat queda emparejado con ThowiShell. Aqui llegaran los mensajes del agente.")
+}
+
+// newPairCodeValue genera el codigo de 6 digitos y lo guarda.
+func (m *module) newPairCodeValue() (string, error) {
+	b := make([]byte, 3)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	n := (int(b[0])<<16 | int(b[1])<<8 | int(b[2])) % 1000000
+	code := fmt.Sprintf("%06d", n)
+	m.set("pair_code", code)
+	m.set("pair_expires", strconv.FormatInt(time.Now().Add(pairTTL).Unix(), 10))
+	return code, nil
+}
+
+func (m *module) activePairCode() (string, int64) {
+	code := m.get("pair_code")
+	expires, _ := strconv.ParseInt(m.get("pair_expires"), 10, 64)
+	if code == "" || time.Now().Unix() > expires {
+		return "", 0
+	}
+	return code, expires
+}
+
+// botUsername confirma el token con getMe (cacheado para el panel).
+func (m *module) botUsername() string {
+	m.mu.Lock()
+	cached := m.botName
+	m.mu.Unlock()
+	if cached != "" {
+		return cached
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var me struct {
+		Username string `json:"username"`
+	}
+	if err := m.call(ctx, "getMe", map[string]any{}, &me); err != nil || me.Username == "" {
+		return ""
+	}
+	m.mu.Lock()
+	m.botName = me.Username
+	m.mu.Unlock()
+	return me.Username
+}
+
+// --- panel ---
+
+func (m *module) page(w http.ResponseWriter, r *http.Request) {
+	m.render(w, r, r.URL.Query().Get("ok"), r.URL.Query().Get("err"))
+}
+
+func (m *module) render(w http.ResponseWriter, r *http.Request, okMsg, errMsg string) {
+	csrf := m.core.CSRFToken(r)
+	var b strings.Builder
+	b.WriteString(`<div class="page-head"><h1>Telegram</h1></div>`)
+	if okMsg != "" {
+		b.WriteString(`<div class="ok">` + html.EscapeString(okMsg) + `</div>`)
+	}
+	if errMsg != "" {
+		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
+	}
+	_, tokenErr := m.token()
+	chatID, chatName, paired := m.pairedChat()
+
+	// Tarjeta del bot / token.
+	b.WriteString(`<div class="card"><h2>Bot</h2>`)
+	if tokenErr != nil {
+		b.WriteString(`<p class="muted">Sin token. Crea un bot con <strong>@BotFather</strong> en Telegram y pega aqui su token; queda guardado como secreto cifrado ` + secretName + ` y nunca se muestra.</p>`)
+	} else {
+		bot := m.botUsername()
+		if bot != "" {
+			b.WriteString(`<p>Token guardado. Bot: <strong>@` + html.EscapeString(bot) + `</strong></p>`)
+		} else {
+			b.WriteString(`<p>Token guardado, pero Telegram no lo confirma (revisa que sea el de @BotFather).</p>`)
+		}
+	}
+	b.WriteString(`<div class="dialog-actions" style="justify-content:flex-start">` +
+		`<button class="btn" type="button" data-open-modal="modal-telegram-token">Guardar token</button>`)
+	if tokenErr == nil {
+		b.WriteString(m.core.ConfirmButton("/modules/telegram/token/delete",
+			"Borrar token", "Se borrara el token del bot y Telegram dejara de enviar hasta guardar otro.",
+			"Borrar token", `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/></svg>`, "danger"))
+	}
+	b.WriteString(`</div></div>`)
+	b.WriteString(m.core.Modal("modal-telegram-token", "Token del bot", false,
+		`<form method="post" action="/modules/telegram/token">`+
+			`<input type="hidden" name="_csrf" value="`+csrf+`">`+
+			`<label>Token de @BotFather</label><input name="token" type="password" autocomplete="off" placeholder="123456:ABC-..." required>`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
+			`<button class="btn" type="submit">Guardar token</button></div></form>`))
+
+	// Tarjeta de emparejamiento.
+	b.WriteString(`<div class="card"><h2>Chat emparejado</h2>`)
+	switch {
+	case paired:
+		label := chatName
+		if label == "" {
+			label = strconv.FormatInt(chatID, 10)
+		}
+		b.WriteString(`<p><span class="badge ok">Emparejado</span> ` + html.EscapeString(label) +
+			` <span class="muted">(` + strconv.FormatInt(chatID, 10) + `)</span></p>` +
+			`<p class="muted">Ahi llegan telegram_send y telegram_send_file.</p>`)
+	case tokenErr != nil:
+		b.WriteString(`<p class="muted">Primero guarda el token del bot.</p>`)
+	default:
+		if code, expires := m.activePairCode(); code != "" {
+			bot := m.botUsername()
+			dest := "tu bot"
+			if bot != "" {
+				dest = "@" + bot
+			}
+			b.WriteString(`<p>Manda este mensaje a <strong>` + html.EscapeString(dest) + `</strong> antes de las ` +
+				time.Unix(expires, 0).Format("15:04") + `:</p><pre>/pair ` + code + `</pre>`)
+		} else {
+			b.WriteString(`<p class="muted">Genera un codigo y mandaselo al bot con /pair para emparejar este chat.</p>`)
+		}
+	}
+	b.WriteString(`<div class="dialog-actions" style="justify-content:flex-start">`)
+	if tokenErr == nil {
+		b.WriteString(`<form method="post" action="/modules/telegram/pair" style="display:inline">` +
+			`<input type="hidden" name="_csrf" value="` + csrf + `">` +
+			`<button class="btn" type="submit">Generar codigo</button></form>`)
+	}
+	if paired {
+		b.WriteString(m.core.ConfirmButton("/modules/telegram/unpair",
+			"Desemparejar", "El agente ya no podra enviar a este chat hasta emparejar de nuevo.",
+			"Desemparejar", `<svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/><path d="M12 2v10"/></svg>`, "danger"))
+	}
+	b.WriteString(`</div></div>`)
+	m.core.RenderPage(w, r, "Telegram", b.String())
+}
+
+func (m *module) redirect(w http.ResponseWriter, r *http.Request, okMsg, errMsg string) {
+	q := url.Values{}
+	if okMsg != "" {
+		q.Set("ok", okMsg)
+	}
+	if errMsg != "" {
+		q.Set("err", errMsg)
+	}
+	http.Redirect(w, r, "/modules/telegram?"+q.Encode(), http.StatusSeeOther)
+}
+
+func (m *module) saveToken(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.FormValue("token"))
+	if tok == "" || !strings.Contains(tok, ":") {
+		m.redirect(w, r, "", "Ese no parece un token de @BotFather (lleva un numero, dos puntos y una clave).")
+		return
+	}
+	if err := m.core.SaveSecret(secretName, "Token del bot de Telegram (modulo Telegram)", "Bot de Telegram de ThowiShell", tok); err != nil {
+		m.redirect(w, r, "", "No se pudo guardar: "+err.Error())
+		return
+	}
+	m.mu.Lock()
+	m.botName = ""
+	m.mu.Unlock()
+	if m.botUsername() == "" {
+		m.redirect(w, r, "", "Token guardado, pero Telegram no lo confirma. Revisa que sea el token completo de @BotFather.")
+		return
+	}
+	m.redirect(w, r, "Token guardado. Ahora genera el codigo de emparejamiento.", "")
+}
+
+func (m *module) deleteToken(w http.ResponseWriter, r *http.Request) {
+	m.core.DeleteSecret(secretName)
+	m.mu.Lock()
+	m.botName = ""
+	m.mu.Unlock()
+	m.redirect(w, r, "Token borrado.", "")
+}
+
+func (m *module) newPairCode(w http.ResponseWriter, r *http.Request) {
+	if _, err := m.token(); err != nil {
+		m.redirect(w, r, "", err.Error())
+		return
+	}
+	if _, err := m.newPairCodeValue(); err != nil {
+		m.redirect(w, r, "", err.Error())
+		return
+	}
+	m.redirect(w, r, "Codigo generado: mandaselo al bot con /pair.", "")
+}
+
+func (m *module) unpair(w http.ResponseWriter, r *http.Request) {
+	m.set("chat_id", "")
+	m.set("chat_name", "")
+	m.redirect(w, r, "Chat desemparejado.", "")
+}

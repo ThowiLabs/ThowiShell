@@ -7,4 +7,5 @@
 package all
 
 import (
+	_ "github.com/ThowiLabs/thowishell/modules/telegram"
 )

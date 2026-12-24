@@ -425,6 +425,26 @@ claro y oscuro.
   detiene (`shortcut_stop`), reutilizando Procesos y sesiones
   efímeras; cada proceso de atajo guarda su `shortcut_id`.
 
+## Modulos
+
+- Pagina **Modulos** en el sidebar (al final, tras Conectar):
+  tarjeta por modulo con icono, nombre, version, badge de estado
+  (Activo en `--success`, Desactivado, Error al arrancar), una linea
+  de descripcion, estado propio si el modulo lo reporta, sus
+  herramientas MCP en `code` y botones **Abrir** (ghost, solo si
+  activo y con pagina) y **Activar/Desactivar** (primario). Sin
+  textos largos.
+- La pagina de cada modulo vive bajo `/modules/<id>` con el layout
+  compartido y su entrada en el sidebar solo mientras esta activo.
+  Desactivado: fuera herramientas, rutas (404) y sidebar.
+- Formularios de modulo igual que el resto: crear/guardar solo con
+  boton + modal a todo el ancho; destructivas (borrar token,
+  desemparejar) con confirmacion Material que nombra la accion.
+- Telegram: tarjetas **Bot** (token guardado como secreto, nunca
+  visible; nombre del bot confirmado con getMe) y **Chat
+  emparejado** (badge Emparejado, codigo `/pair 123456` en bloque
+  `pre` con su hora limite, generar codigo y desemparejar).
+
 ## Secretos
 
 - Solicitud pendiente: tarjeta con nombre, descripción, nota y tipo;

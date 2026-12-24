@@ -346,6 +346,47 @@ borrar). Cada tarjeta tiene dos formas de ejecutarse:
 Solo el admin autenticado en el panel y las conexiones MCP
 autorizadas pueden crear o ejecutar atajos, igual que el resto.
 
+## Modulos
+
+ThowiShell trae un sistema de modulos: cada implementacion vive en
+su carpeta `modules/<id>`, se registra sola y aporta herramientas
+MCP (con prefijo `<id>_` para agentes), paginas del panel para ti,
+rutas y tablas propias, recibiendo del nucleo solo una interfaz
+(BD, secretos, procesos, guardian y helpers del panel). El nucleo
+no importa ningun modulo concreto: `main` importa `modules/all`,
+que lista los presentes.
+
+- En la pagina **Modulos** del panel ves cada modulo con su estado
+  y lo **activas o desactivas sin recompilar**: desactivado,
+  desaparecen sus herramientas MCP, sus paginas y su entrada del
+  sidebar. Si un modulo falla al arrancar, queda desactivado con el
+  error a la vista y el resto sigue.
+- Para **quitar un modulo del binario**: borra su carpeta
+  `modules/<id>` y su linea en `modules/all/all.go`, y recompila.
+  Nada mas se toca; el resto compila sin el.
+- Para **anadir uno**: crea `modules/<id>` implementando el contrato
+  de `modules/api` (manifiesto, Start/Stop, Tools, Routes, Nav) y
+  registrandote en `init()`, y anade su importacion a `modules/all`.
+
+### Telegram
+
+Primer modulo: el agente te manda mensajes y archivos a Telegram
+con `telegram_send` y `telegram_send_file` (hasta 50 MiB).
+
+1. Crea un bot con **@BotFather** y copia su token.
+2. En el panel **Modulos > Telegram**, guarda el token (queda como
+   secreto cifrado `TELEGRAM_BOT_TOKEN`, nunca se muestra; tambien
+   vale pedirlo con `secret_request`).
+3. Genera el **codigo de emparejamiento** y manda `/pair CODIGO`
+   (6 digitos, vale 10 minutos) a tu bot desde el chat que quieras
+   emparejar. Ese chat queda guardado como destino.
+4. Desde ahi el agente envia a ese chat. En la misma pagina ves el
+   estado, desemparejas o borras el token.
+
+Sin token o sin emparejar, las herramientas avisan claro que falta.
+El modulo escucha el `/pair` por long polling de la Bot API: no
+necesita webhook ni abrir puertos.
+
 ## Enlaces de descarga
 
 `download_create` genera un enlace público para un archivo de hasta

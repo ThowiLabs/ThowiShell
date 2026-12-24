@@ -92,6 +92,14 @@ type Core interface {
 	DB() *sql.DB
 	// DataDir es la carpeta de datos de la instancia.
 	DataDir() string
+	// PublicBase devuelve la base publica para armar URLs que se
+	// comparten fuera del panel: APP_URL si esta configurada; si no,
+	// un tunel activo al puerto de ThowiShell (sin crear ninguno ni
+	// apropiarse de los de enlaces temporales); si no hay, el origen
+	// del request (esquema + Host). Nunca crea tuneles: quien la usa
+	// para una URL larga debe avisar de que sin APP_URL ni tunel la
+	// URL solo vale desde donde se genero.
+	PublicBase(r *http.Request) string
 	// Secret devuelve el valor de un secreto guardado. Nunca lo
 	// imprimas ni lo devuelvas en una herramienta.
 	Secret(name string) (string, error)

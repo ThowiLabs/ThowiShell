@@ -6,7 +6,10 @@
 // y el usuario manda "/pair 123456" al bot; el chat queda guardado
 // en la tabla telegram_state y es el destino de telegram_send y
 // telegram_send_file. Un hilo en segundo plano hace long polling de
-// getUpdates solo para escuchar el /pair (sin webhook ni puertos).
+// getUpdates (sin webhook ni puertos): escucha el /pair y guarda
+// todo lo entrante en el historial telegram_messages, igual que lo
+// saliente. Ese historial se puede leer sin login con la URL de
+// consulta con token que se genera en el panel (ver messages.go).
 package telegram
 
 import (
@@ -48,14 +51,15 @@ type module struct {
 	apiBase string
 	client  *http.Client
 	botName string // cache de getMe para el panel
+	limite  *limitadorConsulta
 }
 
 func (m *module) Manifest() api.Manifest {
 	return api.Manifest{
 		ID:          "telegram",
 		Name:        "Telegram",
-		Description: "Envia mensajes y archivos a tu chat de Telegram emparejado.",
-		Version:     "0.1.0",
+		Description: "Envia mensajes y archivos a tu chat de Telegram emparejado y guarda el historial entrante y saliente.",
+		Version:     "0.2.0",
 		Icon:        icon,
 	}
 }
@@ -69,6 +73,9 @@ func (m *module) Start(ctx context.Context, core api.Core) error {
 	m.core = core
 	m.cancel = cancel
 	m.mu.Unlock()
+	if err := m.crearTablaMensajes(); err != nil {
+		return fmt.Errorf("tabla telegram_messages: %w", err)
+	}
 	go m.poll(ctx)
 	return nil
 }
@@ -94,6 +101,11 @@ func (m *module) Routes() []api.Route {
 		{Method: "POST", Path: "/modules/telegram/token/delete", Handler: m.deleteToken},
 		{Method: "POST", Path: "/modules/telegram/pair", Handler: m.newPairCode},
 		{Method: "POST", Path: "/modules/telegram/unpair", Handler: m.unpair},
+		{Method: "POST", Path: "/modules/telegram/query", Handler: m.generarConsulta},
+		{Method: "POST", Path: "/modules/telegram/query/revoke", Handler: m.revocarConsulta},
+		// Publica sin sesion: la protege su token (hash en BD, 404 si
+		// no vale, limite por IP). Ver messages.go.
+		{Method: "GET", Path: "/modules/telegram/messages", Public: true, Handler: m.mensajesPublicos},
 	}
 }
 
@@ -101,7 +113,7 @@ func (m *module) Tools() []api.Tool {
 	str := map[string]any{"type": "string"}
 	return []api.Tool{
 		{Name: "telegram_send",
-			Description: "Envia un mensaje de texto al chat de Telegram emparejado (modulo Telegram). Usalo para avisar al usuario de algo importante o cuando te pida mandarle algo por Telegram. Si falta el token del bot o el emparejamiento, el error dice que falta: no lo inventes, pide al usuario que lo configure en el panel Modulos > Telegram.",
+			Description: "Envia un mensaje de texto al chat de Telegram emparejado (modulo Telegram). Usalo para avisar al usuario de algo importante, responderle por Telegram o cuando te pida mandarle algo por Telegram. Lo enviado y lo que el usuario escriba al bot queda en el historial del modulo. Si falta el token del bot o el emparejamiento, el error dice que falta: no lo inventes, pide al usuario que lo configure en el panel Modulos > Telegram.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": str}, "required": []string{"text"}},
 			Call:        m.toolSend},
 		{Name: "telegram_send_file",
@@ -204,6 +216,9 @@ func (m *module) sendMessage(ctx context.Context, chatID int64, text string) (in
 		MessageID int64 `json:"message_id"`
 	}
 	err := m.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text}, &res)
+	if err == nil {
+		m.registrarSaliente(chatID, res.MessageID, text, "text", "", "")
+	}
 	return res.MessageID, err
 }
 
@@ -308,31 +323,72 @@ func (m *module) toolSendFile(raw json.RawMessage) (string, bool) {
 	defer resp.Body.Close()
 	var res struct {
 		MessageID int64 `json:"message_id"`
+		Document  *struct {
+			FileID   string `json:"file_id"`
+			FileName string `json:"file_name"`
+		} `json:"document"`
 	}
 	if err := decodeAPI(resp, &res); err != nil {
 		return err.Error(), true
 	}
+	fileID, fileName := "", filepath.Base(args.Path)
+	if res.Document != nil {
+		fileID = res.Document.FileID
+		if res.Document.FileName != "" {
+			fileName = res.Document.FileName
+		}
+	}
+	m.registrarSaliente(chatID, res.MessageID, args.Caption, "document", fileID, fileName)
 	out, _ := json.Marshal(map[string]any{"ok": true, "chat_id": chatID, "message_id": res.MessageID, "archivo": filepath.Base(args.Path)})
 	return string(out), false
 }
 
 // --- emparejamiento por long polling ---
 
-type update struct {
-	UpdateID int64 `json:"update_id"`
-	Message  *struct {
-		Text string `json:"text"`
-		Chat struct {
-			ID        int64  `json:"id"`
-			Type      string `json:"type"`
-			Title     string `json:"title"`
-			Username  string `json:"username"`
-			FirstName string `json:"first_name"`
-		} `json:"chat"`
-	} `json:"message"`
+type tgChat struct {
+	ID        int64  `json:"id"`
+	Type      string `json:"type"`
+	Title     string `json:"title"`
+	Username  string `json:"username"`
+	FirstName string `json:"first_name"`
 }
 
-// poll escucha getUpdates para el /pair. Sin token espera; los
+type tgUser struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	Username  string `json:"username"`
+	FirstName string `json:"first_name"`
+}
+
+type tgArchivo struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+}
+
+type tgMensaje struct {
+	MessageID int64      `json:"message_id"`
+	Date      int64      `json:"date"`
+	Text      string     `json:"text"`
+	Caption   string     `json:"caption"`
+	Chat      tgChat     `json:"chat"`
+	From      *tgUser    `json:"from"`
+	Document  *tgArchivo `json:"document"`
+	Photo     []struct {
+		FileID string `json:"file_id"`
+	} `json:"photo"`
+	Voice     *tgArchivo `json:"voice"`
+	Audio     *tgArchivo `json:"audio"`
+	Video     *tgArchivo `json:"video"`
+	Animation *tgArchivo `json:"animation"`
+	Sticker   *tgArchivo `json:"sticker"`
+}
+
+type update struct {
+	UpdateID int64      `json:"update_id"`
+	Message  *tgMensaje `json:"message"`
+}
+
+// poll escucha getUpdates para el /pair y el historial. Sin token espera; los
 // errores de red reintentan con pausa. Muere con el contexto.
 func (m *module) poll(ctx context.Context) {
 	for {
@@ -380,11 +436,13 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// handleUpdate procesa un mensaje: /pair CODIGO empareja ese chat.
+// handleUpdate procesa un mensaje: lo guarda en el historial (con
+// el codigo de /pair enmascarado) y /pair CODIGO empareja ese chat.
 func (m *module) handleUpdate(ctx context.Context, u update) {
 	if u.Message == nil {
 		return
 	}
+	m.registrarMensaje(mensajeEntrante(u))
 	text := strings.TrimSpace(u.Message.Text)
 	chat := u.Message.Chat
 	if text == "/start" {
@@ -403,14 +461,7 @@ func (m *module) handleUpdate(ctx context.Context, u update) {
 		_, _ = m.sendMessage(ctx, chat.ID, "Codigo invalido o vencido. Genera uno nuevo en el panel Modulos > Telegram.")
 		return
 	}
-	name := chat.Username
-	if name != "" {
-		name = "@" + name
-	} else if chat.Title != "" {
-		name = chat.Title
-	} else {
-		name = chat.FirstName
-	}
+	name := nombreChat(chat)
 	m.set("chat_id", strconv.FormatInt(chat.ID, 10))
 	m.set("chat_name", name)
 	m.set("pair_code", "")
@@ -466,10 +517,12 @@ func (m *module) botUsername() string {
 // --- panel ---
 
 func (m *module) page(w http.ResponseWriter, r *http.Request) {
-	m.render(w, r, r.URL.Query().Get("ok"), r.URL.Query().Get("err"))
+	m.render(w, r, r.URL.Query().Get("ok"), r.URL.Query().Get("err"), "")
 }
 
-func (m *module) render(w http.ResponseWriter, r *http.Request, okMsg, errMsg string) {
+// render pinta el panel; consultaURL solo viene al generar o
+// regenerar la URL de consulta, para mostrarla una sola vez en modal.
+func (m *module) render(w http.ResponseWriter, r *http.Request, okMsg, errMsg, consultaURL string) {
 	csrf := m.core.CSRFToken(r)
 	var b strings.Builder
 	b.WriteString(`<div class="page-head"><h1>Telegram</h1></div>`)
@@ -547,6 +600,8 @@ func (m *module) render(w http.ResponseWriter, r *http.Request, okMsg, errMsg st
 			"Desemparejar", `<svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/><path d="M12 2v10"/></svg>`, "danger"))
 	}
 	b.WriteString(`</div></div>`)
+	b.WriteString(m.tarjetaConsulta(csrf))
+	b.WriteString(m.modalConsulta(consultaURL))
 	m.core.RenderPage(w, r, "Telegram", b.String())
 }
 

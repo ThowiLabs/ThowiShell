@@ -302,6 +302,9 @@ type moduleCore struct {
 
 func (c moduleCore) DB() *sql.DB     { return c.app.store.db }
 func (c moduleCore) DataDir() string { return c.app.cfg.DataDir }
+func (c moduleCore) PublicBase(r *http.Request) string {
+	return c.app.reusablePublicBase(r)
+}
 func (c moduleCore) Secret(name string) (string, error) {
 	return c.app.secretValue(name)
 }

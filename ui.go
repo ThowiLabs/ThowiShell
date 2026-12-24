@@ -46,7 +46,9 @@ func confirmButton(action, title, text, label, icon, class string) string {
 		` data-confirm-action="` + html.EscapeString(action) + `"` +
 		` data-confirm-title="` + html.EscapeString(title) + `"` +
 		` data-confirm-text="` + html.EscapeString(text) + `"` +
-		` data-confirm-label="` + html.EscapeString(label) + `">` + icon + `</button>`
+		` data-confirm-label="` + html.EscapeString(label) + `"` +
+		` data-confirm-class="` + html.EscapeString(class) + `" aria-label="` +
+		html.EscapeString(label) + `">` + icon + `</button>`
 }
 
 // Descripcion del proyecto para buscadores y tarjetas sociales. El

@@ -1,0 +1,638 @@
+package telegram
+
+// Historial de mensajes y URL de consulta.
+//
+// Todo lo que entra por el long polling y todo lo que sale por
+// telegram_send / telegram_send_file (y las respuestas automaticas
+// del bot) queda en la tabla propia telegram_messages, sin limite ni
+// limpieza: es el historial completo del chat. El codigo de /pair se
+// guarda enmascarado, nunca en claro.
+//
+// Desde el panel se genera una URL de consulta con un token largo
+// (32 bytes aleatorios) que se muestra una sola vez; en BD solo va
+// su hash SHA-256. GET /modules/telegram/messages?token=... no pide
+// login y devuelve el historial en JSON para que un hook o un agente
+// externo lo lea con cursor (after) y responda por telegram_send
+// ignorando lo suyo (direction="out" / from_bot=true). Sin token
+// valido responde 404 y hay limite de peticiones y de fallos por IP.
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"html"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	claveHashConsulta  = "query_token_hash"
+	claveFechaConsulta = "query_token_created"
+	limiteMaxConsulta  = 500 // mensajes por respuesta, como maximo
+
+	// Limite por IP del endpoint publico: peticiones totales por
+	// minuto (un hook que consulta cada pocos segundos va sobrado) y
+	// fallos de token antes de bloquear un rato.
+	maxPeticionesConsulta = 300
+	ventanaPeticiones     = time.Minute
+	maxFallosConsulta     = 30
+	ventanaFallos         = 10 * time.Minute
+	bloqueoConsulta       = 15 * time.Minute
+
+	iconCopiar    = `<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>`
+	iconEnlace    = `<svg viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11 5.93"/><path d="M14 10a5 5 0 0 0-7.07 0L4.1 12.83a5 5 0 0 0 7.07 7.07L13 18.07"/></svg>`
+	iconRegenerar = `<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`
+	iconRevocar   = `<svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/><path d="M12 2v10"/></svg>`
+)
+
+// mensajeGuardado es una fila del historial y su forma en JSON.
+// Direction es "in" (lo mando el usuario) u "out" (lo mando el bot);
+// FromBot repite lo mismo en booleano para que un agente ignore lo
+// suyo sin pensar. Date es la fecha de Telegram (unix) y CreatedAt
+// cuando se guardo aqui (unix).
+type mensajeGuardado struct {
+	ID        int64  `json:"id"`
+	UpdateID  int64  `json:"update_id"`
+	MessageID int64  `json:"message_id"`
+	ChatID    int64  `json:"chat_id"`
+	ChatName  string `json:"chat_name"`
+	Direction string `json:"direction"`
+	FromBot   bool   `json:"from_bot"`
+	FromID    int64  `json:"from_id"`
+	FromName  string `json:"from_name"`
+	Text      string `json:"text"`
+	Type      string `json:"type"`
+	FileID    string `json:"file_id,omitempty"`
+	FileName  string `json:"file_name,omitempty"`
+	Date      int64  `json:"date"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (m *module) crearTablaMensajes() error {
+	_, err := m.core.DB().Exec(`CREATE TABLE IF NOT EXISTS telegram_messages (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		update_id INTEGER NOT NULL DEFAULT 0,
+		message_id INTEGER NOT NULL DEFAULT 0,
+		chat_id INTEGER NOT NULL DEFAULT 0,
+		chat_name TEXT NOT NULL DEFAULT '',
+		direction TEXT NOT NULL CHECK(direction IN ('in','out')),
+		from_bot INTEGER NOT NULL DEFAULT 0,
+		from_id INTEGER NOT NULL DEFAULT 0,
+		from_name TEXT NOT NULL DEFAULT '',
+		text TEXT NOT NULL DEFAULT '',
+		type TEXT NOT NULL DEFAULT 'text',
+		file_id TEXT NOT NULL DEFAULT '',
+		file_name TEXT NOT NULL DEFAULT '',
+		date INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL DEFAULT 0);
+		CREATE UNIQUE INDEX IF NOT EXISTS telegram_messages_update
+			ON telegram_messages(update_id) WHERE update_id>0`)
+	return err
+}
+
+// registrarMensaje guarda una fila. Un entrante repetido (mismo
+// update_id si el polling reintenta) se ignora por el indice unico.
+// Si la BD falla se anota en el log pero no se tumba el envio ni el
+// emparejamiento: el mensaje ya llego o ya salio.
+func (m *module) registrarMensaje(msg mensajeGuardado) {
+	if m.core == nil {
+		return
+	}
+	ahora := time.Now().Unix()
+	if msg.Date == 0 {
+		msg.Date = ahora
+	}
+	if msg.CreatedAt == 0 {
+		msg.CreatedAt = ahora
+	}
+	if msg.Type == "" {
+		msg.Type = "text"
+	}
+	fromBot := 0
+	if msg.FromBot {
+		fromBot = 1
+	}
+	_, err := m.core.DB().Exec(`INSERT OR IGNORE INTO telegram_messages
+		(update_id,message_id,chat_id,chat_name,direction,from_bot,from_id,from_name,
+		 text,type,file_id,file_name,date,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		msg.UpdateID, msg.MessageID, msg.ChatID, msg.ChatName, msg.Direction, fromBot,
+		msg.FromID, msg.FromName, msg.Text, msg.Type, msg.FileID, msg.FileName,
+		msg.Date, msg.CreatedAt)
+	if err != nil {
+		m.core.Logf("telegram: guardar mensaje: %v", err)
+	}
+}
+
+func (m *module) totalMensajes() int64 {
+	var n int64
+	_ = m.core.DB().QueryRow(`SELECT COUNT(*) FROM telegram_messages`).Scan(&n)
+	return n
+}
+
+// enmascararPair oculta el codigo de emparejamiento en el historial:
+// "/pair 123456" queda como "/pair ******".
+func enmascararPair(text string) string {
+	trim := strings.TrimSpace(text)
+	campos := strings.Fields(trim)
+	if len(campos) == 0 {
+		return text
+	}
+	if campos[0] == "/pair" || strings.HasPrefix(campos[0], "/pair@") {
+		return "/pair ******"
+	}
+	return text
+}
+
+// nombreChat: como se muestra un chat en el historial.
+func nombreChat(chat tgChat) string {
+	if chat.Username != "" {
+		return "@" + chat.Username
+	}
+	if chat.Title != "" {
+		return chat.Title
+	}
+	return chat.FirstName
+}
+
+func nombreUsuario(u *tgUser) string {
+	if u == nil {
+		return ""
+	}
+	if u.Username != "" {
+		return "@" + u.Username
+	}
+	return u.FirstName
+}
+
+// mensajeEntrante convierte un update del polling en fila de
+// historial: texto o caption, tipo segun el adjunto y su file_id.
+func mensajeEntrante(u update) mensajeGuardado {
+	msg := u.Message
+	texto := msg.Text
+	if texto == "" {
+		texto = msg.Caption
+	}
+	salida := mensajeGuardado{
+		UpdateID:  u.UpdateID,
+		MessageID: msg.MessageID,
+		ChatID:    msg.Chat.ID,
+		ChatName:  nombreChat(msg.Chat),
+		Direction: "in",
+		Text:      enmascararPair(texto),
+		Type:      "text",
+		Date:      msg.Date,
+	}
+	if msg.From != nil {
+		salida.FromID = msg.From.ID
+		salida.FromBot = msg.From.IsBot
+		salida.FromName = nombreUsuario(msg.From)
+	}
+	switch {
+	case msg.Document != nil:
+		salida.Type, salida.FileID, salida.FileName = "document", msg.Document.FileID, msg.Document.FileName
+	case len(msg.Photo) > 0:
+		salida.Type, salida.FileID = "photo", msg.Photo[len(msg.Photo)-1].FileID
+	case msg.Voice != nil:
+		salida.Type, salida.FileID = "voice", msg.Voice.FileID
+	case msg.Audio != nil:
+		salida.Type, salida.FileID, salida.FileName = "audio", msg.Audio.FileID, msg.Audio.FileName
+	case msg.Video != nil:
+		salida.Type, salida.FileID, salida.FileName = "video", msg.Video.FileID, msg.Video.FileName
+	case msg.Animation != nil:
+		salida.Type, salida.FileID, salida.FileName = "animation", msg.Animation.FileID, msg.Animation.FileName
+	case msg.Sticker != nil:
+		salida.Type, salida.FileID = "sticker", msg.Sticker.FileID
+	case texto == "":
+		salida.Type = "otro"
+	}
+	return salida
+}
+
+// registrarSaliente guarda lo que el bot acaba de enviar.
+func (m *module) registrarSaliente(chatID, messageID int64, texto, tipo, fileID, fileName string) {
+	chatName := ""
+	if id, name, ok := m.pairedChat(); ok && id == chatID {
+		chatName = name
+	}
+	fromName := ""
+	m.mu.Lock()
+	if m.botName != "" {
+		fromName = "@" + m.botName
+	}
+	m.mu.Unlock()
+	m.registrarMensaje(mensajeGuardado{
+		MessageID: messageID,
+		ChatID:    chatID,
+		ChatName:  chatName,
+		Direction: "out",
+		FromBot:   true,
+		FromName:  fromName,
+		Text:      texto,
+		Type:      tipo,
+		FileID:    fileID,
+		FileName:  fileName,
+	})
+}
+
+// --- token de consulta ---
+
+// generarTokenConsulta crea un token nuevo (pisa el anterior: el
+// viejo deja de valer en el acto) y devuelve el token en claro, que
+// solo se muestra esta vez; en BD queda su hash SHA-256.
+func (m *module) generarTokenConsulta() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	token := base64.RawURLEncoding.EncodeToString(b)
+	sum := sha256.Sum256([]byte(token))
+	m.set(claveHashConsulta, hex.EncodeToString(sum[:]))
+	m.set(claveFechaConsulta, strconv.FormatInt(time.Now().Unix(), 10))
+	return token, nil
+}
+
+func (m *module) consultaActiva() (int64, bool) {
+	if m.get(claveHashConsulta) == "" {
+		return 0, false
+	}
+	creada, _ := strconv.ParseInt(m.get(claveFechaConsulta), 10, 64)
+	return creada, true
+}
+
+// tokenConsultaValido compara el hash del token recibido con el
+// guardado en tiempo constante. Sin URL generada, nunca vale.
+func (m *module) tokenConsultaValido(token string) bool {
+	sum := sha256.Sum256([]byte(token))
+	guardado, err := hex.DecodeString(m.get(claveHashConsulta))
+	if err != nil || len(guardado) != len(sum) || token == "" {
+		_ = subtle.ConstantTimeCompare(sum[:], make([]byte, len(sum)))
+		return false
+	}
+	return subtle.ConstantTimeCompare(sum[:], guardado) == 1
+}
+
+// --- limite por IP ---
+
+type registroIP struct {
+	peticiones     []time.Time
+	fallos         []time.Time
+	bloqueadoHasta time.Time
+}
+
+type limitadorConsulta struct {
+	mu    sync.Mutex
+	porIP map[string]*registroIP
+	ahora func() time.Time
+}
+
+func (m *module) limitador() *limitadorConsulta {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.limite == nil {
+		m.limite = &limitadorConsulta{porIP: map[string]*registroIP{}, ahora: time.Now}
+	}
+	return m.limite
+}
+
+func podar(ts []time.Time, desde time.Time) []time.Time {
+	i := 0
+	for i < len(ts) && !ts[i].After(desde) {
+		i++
+	}
+	return ts[i:]
+}
+
+// permitir cuenta la peticion y dice si puede seguir; si no, cuanto
+// esperar. Bloqueo por fallos y techo de peticiones por minuto.
+func (l *limitadorConsulta) permitir(ip string) (time.Duration, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ahora := l.ahora()
+	if len(l.porIP) > 10000 { // limpieza ocasional de IPs viejas
+		for k, r := range l.porIP {
+			if ahora.Sub(r.bloqueadoHasta) > ventanaFallos && len(podar(r.peticiones, ahora.Add(-ventanaPeticiones))) == 0 {
+				delete(l.porIP, k)
+			}
+		}
+	}
+	r := l.porIP[ip]
+	if r == nil {
+		r = &registroIP{}
+		l.porIP[ip] = r
+	}
+	if ahora.Before(r.bloqueadoHasta) {
+		return r.bloqueadoHasta.Sub(ahora), false
+	}
+	r.peticiones = podar(r.peticiones, ahora.Add(-ventanaPeticiones))
+	if len(r.peticiones) >= maxPeticionesConsulta {
+		return r.peticiones[0].Add(ventanaPeticiones).Sub(ahora), false
+	}
+	r.peticiones = append(r.peticiones, ahora)
+	return 0, true
+}
+
+func (l *limitadorConsulta) registrarFallo(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ahora := l.ahora()
+	r := l.porIP[ip]
+	if r == nil {
+		r = &registroIP{}
+		l.porIP[ip] = r
+	}
+	r.fallos = append(podar(r.fallos, ahora.Add(-ventanaFallos)), ahora)
+	if len(r.fallos) >= maxFallosConsulta {
+		r.bloqueadoHasta = ahora.Add(bloqueoConsulta)
+		r.fallos = nil
+	}
+}
+
+func (l *limitadorConsulta) registrarExito(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r := l.porIP[ip]; r != nil {
+		r.fallos = nil
+	}
+}
+
+// ipCliente: IP real tras un proxy local (tunel Gradio, Caddy en la
+// misma maquina), mismo criterio que el rate limit de login del
+// nucleo. Una conexion directa de IP publica no puede falsificarla
+// con cabeceras.
+func ipCliente(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	remota, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return r.RemoteAddr
+	}
+	remota = remota.Unmap()
+	if !esLocalOPrivada(remota) {
+		return remota.String()
+	}
+	if a, ok := parseIP(r.Header.Get("CF-Connecting-IP")); ok {
+		return a.String()
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		var cadena []netip.Addr
+		for _, parte := range strings.Split(xff, ",") {
+			if a, ok := parseIP(parte); ok {
+				cadena = append(cadena, a)
+			}
+		}
+		for i := len(cadena) - 1; i >= 0; i-- {
+			if !esLocalOPrivada(cadena[i]) {
+				return cadena[i].String()
+			}
+		}
+		if len(cadena) > 0 {
+			return cadena[0].String()
+		}
+	}
+	if a, ok := parseIP(r.Header.Get("X-Real-IP")); ok {
+		return a.String()
+	}
+	return remota.String()
+}
+
+func parseIP(s string) (netip.Addr, bool) {
+	s = strings.Trim(strings.TrimSpace(s), `"`)
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.Trim(s, "[]")
+	if i := strings.IndexByte(s, '%'); i >= 0 {
+		s = s[:i]
+	}
+	a, err := netip.ParseAddr(s)
+	return a.Unmap(), err == nil
+}
+
+func esLocalOPrivada(a netip.Addr) bool {
+	a = a.Unmap()
+	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() {
+		return true
+	}
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10).Contains(a)
+}
+
+// --- endpoint publico de consulta ---
+
+type respuestaConsulta struct {
+	Messages   []mensajeGuardado `json:"messages"`
+	NextCursor int64             `json:"next_cursor"`
+	HasMore    bool              `json:"has_more"`
+	Count      int               `json:"count"`
+}
+
+const columnasMensaje = `id,update_id,message_id,chat_id,chat_name,direction,from_bot,
+	from_id,from_name,text,type,file_id,file_name,date,created_at`
+
+func escanearMensajes(rows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+}) ([]mensajeGuardado, error) {
+	out := []mensajeGuardado{}
+	for rows.Next() {
+		var msg mensajeGuardado
+		var fromBot int
+		if err := rows.Scan(&msg.ID, &msg.UpdateID, &msg.MessageID, &msg.ChatID,
+			&msg.ChatName, &msg.Direction, &fromBot, &msg.FromID, &msg.FromName,
+			&msg.Text, &msg.Type, &msg.FileID, &msg.FileName, &msg.Date,
+			&msg.CreatedAt); err != nil {
+			return nil, err
+		}
+		msg.FromBot = fromBot != 0
+		out = append(out, msg)
+	}
+	return out, rows.Err()
+}
+
+// mensajesPublicos: GET /modules/telegram/messages?token=...
+// Sin after devuelve los ultimos `limit` (defecto y maximo 500) en
+// orden cronologico; con after=<cursor> devuelve los siguientes a
+// ese cursor, tambien en orden, para que un hook guarde next_cursor
+// y no pierda ni repita mensajes. Sin token valido: 404.
+func (m *module) mensajesPublicos(w http.ResponseWriter, r *http.Request) {
+	ip := ipCliente(r)
+	lim := m.limitador()
+	if espera, ok := lim.permitir(ip); !ok {
+		segundos := int(espera.Seconds()) + 1
+		w.Header().Set("Retry-After", strconv.Itoa(segundos))
+		http.Error(w, "demasiadas peticiones", http.StatusTooManyRequests)
+		return
+	}
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		if resto, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			token = strings.TrimSpace(resto)
+		}
+	}
+	if !m.tokenConsultaValido(token) {
+		lim.registrarFallo(ip)
+		http.NotFound(w, r)
+		return
+	}
+	lim.registrarExito(ip)
+
+	q := r.URL.Query()
+	limit := limiteMaxConsulta
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 {
+			errorConsulta(w, "limit debe ser un entero entre 1 y 500")
+			return
+		}
+		if n < limit {
+			limit = n
+		}
+	}
+	var mensajes []mensajeGuardado
+	var nextCursor int64
+	hasMore := false
+	if q.Has("after") {
+		after, err := strconv.ParseInt(q.Get("after"), 10, 64)
+		if err != nil || after < 0 {
+			errorConsulta(w, "after debe ser el cursor (next_cursor) de la respuesta anterior")
+			return
+		}
+		rows, err := m.core.DB().Query(`SELECT `+columnasMensaje+` FROM telegram_messages
+			WHERE id>? ORDER BY id ASC LIMIT ?`, after, limit+1)
+		if err != nil {
+			errorConsulta(w, "no se pudo leer el historial")
+			return
+		}
+		mensajes, err = escanearMensajes(rows)
+		rows.Close()
+		if err != nil {
+			errorConsulta(w, "no se pudo leer el historial")
+			return
+		}
+		if len(mensajes) > limit {
+			hasMore = true
+			mensajes = mensajes[:limit]
+		}
+		nextCursor = after
+		if len(mensajes) > 0 {
+			nextCursor = mensajes[len(mensajes)-1].ID
+		}
+	} else {
+		rows, err := m.core.DB().Query(`SELECT `+columnasMensaje+` FROM telegram_messages
+			ORDER BY id DESC LIMIT ?`, limit)
+		if err != nil {
+			errorConsulta(w, "no se pudo leer el historial")
+			return
+		}
+		mensajes, err = escanearMensajes(rows)
+		rows.Close()
+		if err != nil {
+			errorConsulta(w, "no se pudo leer el historial")
+			return
+		}
+		for i, j := 0, len(mensajes)-1; i < j; i, j = i+1, j-1 {
+			mensajes[i], mensajes[j] = mensajes[j], mensajes[i]
+		}
+		if len(mensajes) > 0 {
+			nextCursor = mensajes[len(mensajes)-1].ID
+		}
+	}
+	if mensajes == nil {
+		mensajes = []mensajeGuardado{}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(respuestaConsulta{
+		Messages: mensajes, NextCursor: nextCursor, HasMore: hasMore, Count: len(mensajes),
+	})
+}
+
+func errorConsulta(w http.ResponseWriter, texto string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": texto})
+}
+
+// --- panel: tarjeta y acciones de la URL de consulta ---
+
+func (m *module) tarjetaConsulta(csrf string) string {
+	creada, activa := m.consultaActiva()
+	var b strings.Builder
+	b.WriteString(`<div class="card"><h2>Historial y URL de consulta</h2>`)
+	b.WriteString(`<p class="muted">Se guarda todo lo que entra y sale por el bot (` +
+		strconv.FormatInt(m.totalMensajes(), 10) +
+		` mensajes). La URL de consulta deja leer ese historial en JSON sin login, para un hook o agente externo; el token solo se muestra al generarla.</p>`)
+	if activa {
+		fecha := ""
+		if creada > 0 {
+			fecha = ` <span class="muted">desde el ` + time.Unix(creada, 0).Format("2006-01-02 15:04") + `</span>`
+		}
+		b.WriteString(`<p><span class="badge ok">URL activa</span>` + fecha + `</p>`)
+	} else {
+		b.WriteString(`<p><span class="badge">Sin URL</span></p>`)
+	}
+	b.WriteString(`<div class="dialog-actions" style="justify-content:flex-start">`)
+	if !activa {
+		b.WriteString(`<form method="post" action="/modules/telegram/query" style="display:inline">` +
+			`<input type="hidden" name="_csrf" value="` + csrf + `">` +
+			`<button class="btn" type="submit">` + iconEnlace + `Generar URL</button></form>`)
+	} else {
+		b.WriteString(m.core.ConfirmButton("/modules/telegram/query",
+			"Regenerar URL de consulta",
+			"La URL actual dejara de valer en el acto y se mostrara una nueva una sola vez. Quien use la anterior (hook o agente) tendra que actualizarla.",
+			"Regenerar URL", iconRegenerar, "ghost"))
+		b.WriteString(m.core.ConfirmButton("/modules/telegram/query/revoke",
+			"Revocar URL de consulta",
+			"La URL dejara de responder y nadie podra leer el historial hasta generar otra. El historial guardado no se borra.",
+			"Revocar URL", iconRevocar, "danger"))
+	}
+	b.WriteString(`</div></div>`)
+	return b.String()
+}
+
+// modalConsulta muestra la URL recien generada, una sola vez, con
+// boton de copiar (palomita temporal del panel).
+func (m *module) modalConsulta(urlConsulta string) string {
+	if urlConsulta == "" {
+		return ""
+	}
+	return m.core.Modal("modal-telegram-consulta", "URL de consulta", true,
+		`<label>URL con token (se muestra una sola vez)</label>`+
+			`<input readonly value="`+html.EscapeString(urlConsulta)+`">`+
+			`<p class="muted">Guardala ahora: no se volvera a mostrar. Quien la tenga puede leer el historial completo de Telegram.</p>`+
+			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cerrar</button>`+
+			`<button class="btn" type="button" title="Copiar URL" aria-label="Copiar URL" data-copy="`+
+			html.EscapeString(urlConsulta)+`">`+iconCopiar+`Copiar URL</button></div>`)
+}
+
+// generarConsulta genera o regenera el token y pinta el panel con el
+// modal de la URL. Nunca redirige con el token en la URL: saldria en
+// el historial del navegador y en logs.
+func (m *module) generarConsulta(w http.ResponseWriter, r *http.Request) {
+	token, err := m.generarTokenConsulta()
+	if err != nil {
+		m.render(w, r, "", "No se pudo generar la URL: "+err.Error(), "")
+		return
+	}
+	base := strings.TrimSuffix(m.core.PublicBase(r), "/")
+	urlConsulta := base + "/modules/telegram/messages?token=" + token
+	m.render(w, r, "URL de consulta generada. Copiala ahora: no se volvera a mostrar.", "", urlConsulta)
+}
+
+func (m *module) revocarConsulta(w http.ResponseWriter, r *http.Request) {
+	m.set(claveHashConsulta, "")
+	m.set(claveFechaConsulta, "0")
+	m.redirect(w, r, "URL de consulta revocada.", "")
+}

@@ -441,9 +441,15 @@ claro y oscuro.
   boton + modal a todo el ancho; destructivas (borrar token,
   desemparejar) con confirmacion Material que nombra la accion.
 - Telegram: tarjetas **Bot** (token guardado como secreto, nunca
-  visible; nombre del bot confirmado con getMe) y **Chat
+  visible; nombre del bot confirmado con getMe), **Chat
   emparejado** (badge Emparejado, codigo `/pair 123456` en bloque
-  `pre` con su hora limite, generar codigo y desemparejar).
+  `pre` con su hora limite, generar codigo y desemparejar) e
+  **Historial y URL de consulta** (contador de mensajes guardados,
+  badge URL activa/Sin URL con su fecha, boton Generar URL con
+  icono; la URL se muestra una sola vez en modal a todo el ancho
+  con input de solo lectura y boton copiar con palomita temporal;
+  regenerar y revocar son botones icono con confirmacion Material
+  que nombra la accion y avisa de que la anterior deja de valer).
 
 ## Secretos
 

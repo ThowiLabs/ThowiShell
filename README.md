@@ -387,6 +387,91 @@ Sin token o sin emparejar, las herramientas avisan claro que falta.
 El modulo escucha el `/pair` por long polling de la Bot API: no
 necesita webhook ni abrir puertos.
 
+#### Historial y URL de consulta
+
+Todo lo que entra (lo que escribes al bot) y todo lo que sale
+(`telegram_send`, `telegram_send_file` y las respuestas automaticas
+del bot) queda guardado en la tabla `telegram_messages`, sin limite
+ni limpieza. El codigo de `/pair` se guarda enmascarado
+(`/pair ******`), nunca en claro.
+
+En **Modulos > Telegram**, la tarjeta **Historial y URL de
+consulta** genera una URL con un token largo para leer ese historial
+sin iniciar sesion, pensada para un hook o un agente externo:
+
+- La URL se muestra **una sola vez**, en un modal con boton de
+  copiar. En la base de datos solo queda el hash SHA-256 del token.
+- **Regenerar** invalida la anterior en el acto y muestra una nueva;
+  **Revocar** la apaga. Ambas piden confirmacion.
+- La base de la URL es `APP_URL` si esta configurada; si no, un
+  tunel activo al puerto de ThowiShell; si no hay, el host desde el
+  que abriste el panel (en ese caso solo vale desde tu red).
+- Quien tenga la URL puede leer el historial completo: tratala como
+  una contrasena.
+
+El endpoint es `GET /modules/telegram/messages?token=...` (tambien
+acepta el token en `Authorization: Bearer ...`). Sin token valido
+responde **404** y hay limite de peticiones y de fallos por IP
+(429 al pasarse). Parametros:
+
+- Sin parametros: los **ultimos 500** mensajes, en orden
+  cronologico.
+- `after=<cursor>`: los mensajes siguientes a ese cursor (el
+  `next_cursor` de la respuesta anterior), en orden.
+- `limit=<n>`: cuantos como maximo (defecto y maximo 500).
+
+La respuesta trae `messages`, `next_cursor`, `has_more` y `count`.
+Cada mensaje lleva `id` (el cursor), `update_id`, `message_id`,
+`chat_id`, `chat_name`, `direction` (`in` lo escribiste tu, `out`
+lo mando el bot), `from_bot`, `from_id`, `from_name`, `text`,
+`type` (`text`, `document`, `photo`, `voice`...), `file_id` y
+`file_name` si hay adjunto, y `date`/`created_at` en unix. Para no
+responderse a si mismo, un agente debe **ignorar todo lo que sea
+`direction="out"` o `from_bot=true`**.
+
+Ejemplo de hook: consulta con el cursor guardado, responde solo a
+lo entrante nuevo con `telegram_send` y guarda el cursor nuevo. La
+primera vez consulta sin `after` y guarda el cursor **sin
+responder**, para no contestar el historial viejo.
+
+```python
+import json, os, urllib.request
+
+URL = os.environ["TELEGRAM_CONSULTA_URL"]  # la URL generada en el panel
+CURSOR = "telegram-cursor.txt"
+
+def responder(texto):
+    # Aqui va la llamada MCP telegram_send de tu agente, p. ej.
+    # cliente_mcp.call("telegram_send", {"text": texto})
+    raise NotImplementedError
+
+def consultar(after=None):
+    url = URL if after is None else f"{URL}&after={after}&limit=500"
+    with urllib.request.urlopen(url, timeout=30) as r:
+        return json.load(r)
+
+if not os.path.exists(CURSOR):
+    datos = consultar()  # ultimos 500: solo fijar el cursor
+    open(CURSOR, "w").write(str(datos["next_cursor"]))
+else:
+    cursor = int(open(CURSOR).read())
+    while True:
+        datos = consultar(cursor)
+        for msg in datos["messages"]:
+            if msg["direction"] == "out" or msg["from_bot"]:
+                continue  # lo nuestro: ignorar
+            if msg["type"] == "text" and msg["text"]:
+                responder(f"Recibido: {msg['text']}")
+        cursor = datos["next_cursor"]
+        open(CURSOR, "w").write(str(cursor))
+        if not datos["has_more"]:
+            break
+```
+
+Ejecutalo cada pocos segundos o minutos (cron, systemd timer o el
+programador de tu agente). Si la URL se regenera o se revoca, el
+hook recibe 404 hasta que le des la nueva.
+
 ## Enlaces de descarga
 
 `download_create` genera un enlace público para un archivo de hasta

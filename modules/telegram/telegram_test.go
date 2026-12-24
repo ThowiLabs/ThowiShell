@@ -20,10 +20,17 @@ import (
 type coreFalso struct {
 	db     *sql.DB
 	secret string
+	base   string
 }
 
 func (c *coreFalso) DB() *sql.DB     { return c.db }
 func (c *coreFalso) DataDir() string { return "" }
+func (c *coreFalso) PublicBase(r *http.Request) string {
+	if c.base != "" {
+		return c.base
+	}
+	return "http://" + r.Host
+}
 func (c *coreFalso) Secret(name string) (string, error) {
 	if c.secret == "" {
 		return "", fmt.Errorf("secreto %s no existe", name)
@@ -44,9 +51,15 @@ func (c *coreFalso) CSRFToken(r *http.Request) string       { return "csrf" }
 func (c *coreFalso) RenderPage(w http.ResponseWriter, r *http.Request, title, body string) {
 	_, _ = w.Write([]byte(body))
 }
-func (c *coreFalso) Modal(id, title string, open bool, body string) string { return body }
+func (c *coreFalso) Modal(id, title string, open bool, body string) string {
+	abierto := ""
+	if open {
+		abierto = " data-modal-open"
+	}
+	return `<div id="` + id + `"` + abierto + `>` + body + `</div>`
+}
 func (c *coreFalso) ConfirmButton(action, title, text, label, icon, class string) string {
-	return label
+	return `<button data-confirm-action="` + action + `" data-confirm-label="` + label + `">` + label + `</button>`
 }
 func (c *coreFalso) Logf(format string, args ...any) {}
 
@@ -77,7 +90,7 @@ func (a *apiFalsa) handler() http.Handler {
 			}
 			data, _ := io.ReadAll(f)
 			a.archivos = append(a.archivos, fh.Filename+":"+string(data))
-			fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d}}`, a.siguiente)
+			fmt.Fprintf(w, `{"ok":true,"result":{"message_id":%d,"document":{"file_id":"file-doc-1","file_name":%q}}}`, a.siguiente, fh.Filename)
 		case "getUpdates":
 			out, _ := json.Marshal(a.updates)
 			a.updates = nil
@@ -125,21 +138,11 @@ func TestPairingYEnvio(t *testing.T) {
 		t.Fatalf("codigo: %q %v", code, err)
 	}
 	mkUpdate := func(text string) update {
-		var u update
-		u.UpdateID = 1
-		u.Message = &struct {
-			Text string `json:"text"`
-			Chat struct {
-				ID        int64  `json:"id"`
-				Type      string `json:"type"`
-				Title     string `json:"title"`
-				Username  string `json:"username"`
-				FirstName string `json:"first_name"`
-			} `json:"chat"`
-		}{Text: text}
-		u.Message.Chat.ID = 4242
-		u.Message.Chat.Username = "yahir"
-		return u
+		return update{UpdateID: 1, Message: &tgMensaje{
+			MessageID: 10, Text: text,
+			Chat: tgChat{ID: 4242, Username: "yahir"},
+			From: &tgUser{ID: 777, Username: "yahir"},
+		}}
 	}
 	m.handleUpdate(context.Background(), mkUpdate("/pair 000000"))
 	if _, _, ok := m.pairedChat(); ok && code != "000000" {

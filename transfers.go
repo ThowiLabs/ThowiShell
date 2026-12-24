@@ -37,14 +37,10 @@ const (
 
 func sha256Of(b []byte) []byte { sum := sha256.Sum256(b); return sum[:] }
 
-// acquirePublicBase devuelve la base publica y el id del tunel propio
-// creado (0 si APP_URL o tunel reutilizado: ese no se detiene).
-func (a *app) acquirePublicBase(name string) (string, int64, error) {
-	if a.cfg.AppURL != "" {
-		return a.cfg.AppURL, 0, nil
-	}
-	// No reutilizar tuneles propiedad de otro enlace (secreto, subida,
-	// pregunta o descarga): ese dueno lo detendra al terminar/expirar.
+// ownedTunnelIDs: tuneles propiedad de un enlace temporal (secreto,
+// subida, pregunta o descarga). Su dueno los detendra al terminar o
+// expirar, asi que nadie mas debe apoyarse en su URL.
+func (a *app) ownedTunnelIDs() map[int64]bool {
 	owned := map[int64]bool{}
 	for _, q := range []string{
 		`SELECT fill_tunnel_id FROM secrets WHERE fill_tunnel_id>0`,
@@ -64,6 +60,35 @@ func (a *app) acquirePublicBase(name string) (string, int64, error) {
 		}
 		rows.Close()
 	}
+	return owned
+}
+
+// reusablePublicBase devuelve la base publica sin crear nada: APP_URL
+// si esta configurada; si no, un tunel activo al puerto propio que no
+// sea de un enlace temporal; si no hay, el origen del request. La usan
+// los modulos (api.Core.PublicBase) para URLs largas que el usuario
+// genera desde el panel, donde crear un tunel propio dejaria un tunel
+// huerfano que nadie detiene al revocar.
+func (a *app) reusablePublicBase(r *http.Request) string {
+	if a.cfg.AppURL != "" {
+		return a.cfg.AppURL
+	}
+	owned := a.ownedTunnelIDs()
+	for _, t := range a.tm().list() {
+		if t.Port == a.cfg.Port && t.Status == "activo" && t.URL != "" && !owned[t.ID] && !a.tunnelRemoving(t.ID) {
+			return strings.TrimSuffix(t.URL, "/")
+		}
+	}
+	return a.origin(r)
+}
+
+// acquirePublicBase devuelve la base publica y el id del tunel propio
+// creado (0 si APP_URL o tunel reutilizado: ese no se detiene).
+func (a *app) acquirePublicBase(name string) (string, int64, error) {
+	if a.cfg.AppURL != "" {
+		return a.cfg.AppURL, 0, nil
+	}
+	owned := a.ownedTunnelIDs()
 	for _, t := range a.tm().list() {
 		if t.Port == a.cfg.Port && t.Status == "activo" && t.URL != "" && !owned[t.ID] && !a.tunnelRemoving(t.ID) {
 			return strings.TrimSuffix(t.URL, "/"), 0, nil

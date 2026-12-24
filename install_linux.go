@@ -78,6 +78,7 @@ func runInstallCommand(args []string) error {
 		in.ensureUser = ensureServiceUser
 		in.removeUser = removeServiceUser
 		in.chown = chownToServiceUser
+		in.chownBase = chownToRoot
 		in.healthOK = func(port int) bool {
 			client := &http.Client{Timeout: time.Second}
 			for i := 0; i < 10; i++ {
@@ -141,5 +142,21 @@ func chownToServiceUser(path string) error {
 	}
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(u.Gid)
-	return os.Chown(path, uid, gid)
+	return os.Lchown(path, uid, gid) // nunca seguir symlinks (TS-21)
+}
+
+// chownToRoot: base y binario de root; el servicio solo lee/ejecuta
+// y no puede sustituir el binario ni plantar symlinks en la base.
+func chownToRoot(path string) error {
+	if err := os.Lchown(path, 0, 0); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return os.Chmod(path, 0o755)
+	}
+	return os.Chmod(path, 0o755)
 }

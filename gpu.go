@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,7 +45,7 @@ func gpuBinDirs() []string {
 			filepath.Join(sysRoot, "System32"),
 			`C:\Program Files\NVIDIA Corporation\NVSMI`,
 		}
-		if v := os.Getenv("CUDA_PATH"); v != "" {
+		if v := os.Getenv("CUDA_PATH"); filepath.IsAbs(v) {
 			dirs = append(dirs, filepath.Join(v, "bin"))
 		}
 		if matches, _ := filepath.Glob(`C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*\bin`); len(matches) > 0 {
@@ -61,29 +63,49 @@ func gpuBinDirs() []string {
 	return dirs
 }
 
+// safeBinDir: directorio absoluto y fuera del cwd (TS-27). Un PATH
+// con "." o rutas relativas, o un binario plantado en el proyecto,
+// nunca se ejecuta al pedir gpu_info.
+func safeBinDir(dir string) bool {
+	if dir == "" || !filepath.IsAbs(dir) {
+		return false
+	}
+	clean := filepath.Clean(dir)
+	if cwd, err := os.Getwd(); err == nil {
+		cwd = filepath.Clean(cwd)
+		if clean == cwd || strings.HasPrefix(clean, cwd+string(os.PathSeparator)) {
+			return false
+		}
+	}
+	return true
+}
+
 func findGPUCommand(name string) string {
 	names := []string{name}
 	if isWindows && !strings.HasSuffix(strings.ToLower(name), ".exe") {
 		names = []string{name + ".exe", name}
 	}
-	for _, n := range names {
-		if p, err := exec.LookPath(n); err == nil {
-			return p
+	// Solo rutas absolutas: conocidas de CUDA/conda/ROCm y entradas
+	// absolutas de PATH fuera del cwd. Nunca LookPath a secas, que
+	// en Windows busca tambien en el directorio actual.
+	dirs := gpuBinDirs()
+	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		if safeBinDir(d) {
+			dirs = append(dirs, d)
 		}
 	}
-	// PATH del proceso puede venir recortado: buscar tambien en el
-	// PATH original y en rutas conocidas de CUDA/conda/ROCm.
-	dirs := filepath.SplitList(os.Getenv("PATH"))
-	dirs = append(dirs, gpuBinDirs()...)
 	for _, d := range dirs {
-		if d == "" {
+		if !safeBinDir(d) {
 			continue
 		}
 		for _, n := range names {
 			p := filepath.Join(d, n)
-			// En Windows no hay bit de ejecucion: basta que exista.
-			if info, err := os.Stat(p); err == nil && !info.IsDir() &&
+			info, err := os.Stat(p)
+			if err == nil && info.Mode().IsRegular() &&
 				(isWindows || info.Mode()&0o111 != 0) {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs
+				}
 				return p
 			}
 		}
@@ -91,17 +113,61 @@ func findGPUCommand(name string) string {
 	return ""
 }
 
+// gpuEnv: entorno minimo para los probes (TS-27): PATH solo con
+// rutas seguras, sin PYTHON* (nada de importar desde cwd/PYTHONPATH)
+// y conservando lo que CUDA necesita con valores absolutos.
+func gpuEnv() []string {
+	keep := []string{"SystemRoot", "WINDIR", "CUDA_VISIBLE_DEVICES",
+		"NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES",
+		"CUDA_HOME", "CUDA_PATH", "CUDA_ROOT", "ROCM_PATH",
+		"HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "HSA_OVERRIDE_GFX_VERSION"}
+	env := []string{}
+	for _, k := range keep {
+		if v, ok := os.LookupEnv(k); ok && v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	var pathDirs []string
+	for _, d := range gpuBinDirs() {
+		if safeBinDir(d) {
+			pathDirs = append(pathDirs, d)
+		}
+	}
+	env = append(env, "PATH="+strings.Join(pathDirs, string(os.PathListSeparator)))
+	if v := os.Getenv("LD_LIBRARY_PATH"); v != "" && !isWindows {
+		var libs []string
+		for _, d := range filepath.SplitList(v) {
+			if safeBinDir(d) {
+				libs = append(libs, d)
+			}
+		}
+		if len(libs) > 0 {
+			env = append(env, "LD_LIBRARY_PATH="+strings.Join(libs, string(os.PathListSeparator)))
+		}
+	}
+	return env
+}
+
+const runShortMaxOutput = 64 << 10
+
+// runShort ejecuta un binario absoluto con entorno minimo, cwd
+// neutro (temp), timeout y salida acotada en streaming (TS-27):
+// un comando que vomita sin parar no agota RAM.
 func runShort(path string, timeout time.Duration, args ...string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("ruta no absoluta rechazada: %s", path)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
-	env := os.Environ()
-	// Asegura que los comandos hijos encuentren sus librerias CUDA.
-	sep := string(os.PathListSeparator)
-	env = mergeEnv(env, []string{"PATH=" + strings.Join(append(filepath.SplitList(os.Getenv("PATH")), gpuBinDirs()...), sep)})
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	cmd.Env = gpuEnv()
+	cmd.Dir = os.TempDir()
+	cmd.WaitDelay = 2 * time.Second
+	var buf bytes.Buffer
+	cmd.Stdout = &limitedWriter{w: &buf, max: runShortMaxOutput}
+	cmd.Stderr = cmd.Stdout
+	err := cmd.Run()
+	text := strings.TrimSpace(buf.String())
 	if len(text) > 4000 {
 		text = text[:4000] + "\n[truncado]"
 	}
@@ -109,6 +175,24 @@ func runShort(path string, timeout time.Duration, args ...string) (string, error
 		return text, fmt.Errorf("timeout %s", timeout)
 	}
 	return text, err
+}
+
+type limitedWriter struct {
+	w   io.Writer
+	max int
+	n   int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	if l.n >= l.max {
+		return len(p), nil // descartar sin bloquear al hijo
+	}
+	if l.n+len(p) > l.max {
+		p = p[:l.max-l.n]
+	}
+	n, err := l.w.Write(p)
+	l.n += n
+	return len(p), err
 }
 
 func firstLine(s string) string {
@@ -209,7 +293,13 @@ func toolGPUInfo() (string, bool) {
 			ci.Error = err.Error()
 		}
 		comandos[name] = ci
-		if _, inPath := exec.LookPath(name); inPath != nil {
+		inPath := false
+		for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+			if safeBinDir(d) && filepath.Clean(d) == filepath.Dir(path) {
+				inPath = true
+			}
+		}
+		if !inPath {
 			pistas = append(pistas, name+" existe en "+path+" pero NO esta en PATH: los scripts que lo llaman por nombre fallaran")
 		}
 		return out, err == nil
@@ -254,7 +344,7 @@ func toolGPUInfo() (string, bool) {
 		// Sin nvidia-smi (GPU AMD/Intel o driver sin NVSMI): CIM
 		// enumera las tarjetas que ve Windows.
 		if ps := findGPUCommand("powershell"); ps != "" {
-			out, err := runShort(ps, 15*time.Second, "-NoProfile", "-Command",
+			out, err := runShort(ps, 15*time.Second, "-NoLogo", "-NoProfile", "-Command",
 				"Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name")
 			comandos["Win32_VideoController"] = cmdInfo{Ruta: ps, Salida: out}
 			if err == nil {
@@ -318,7 +408,7 @@ func toolGPUInfo() (string, bool) {
 	}
 	sort.Strings(dispositivos)
 	report["dispositivos"] = dispositivos
-	if data, err := os.ReadFile("/proc/driver/nvidia/version"); err == nil {
+	if data, err := readRegularLimited("/proc/driver/nvidia/version", 64<<10); err == nil {
 		report["driver_nvidia_proc"] = firstLine(string(data))
 		if driver == "" {
 			if m := regexp.MustCompile(`Kernel Module\s+([0-9.]+)`).FindStringSubmatch(string(data)); m != nil {
@@ -398,12 +488,12 @@ func toolGPUInfo() (string, bool) {
 	versionFiles := []string{"/usr/local/cuda/version.json", "/usr/local/cuda/version.txt"}
 	if isWindows {
 		versionFiles = nil
-		if v := os.Getenv("CUDA_PATH"); v != "" {
+		if v := os.Getenv("CUDA_PATH"); filepath.IsAbs(v) {
 			versionFiles = []string{filepath.Join(v, "version.json"), filepath.Join(v, "version.txt")}
 		}
 	}
 	for _, f := range versionFiles {
-		if data, err := os.ReadFile(f); err == nil {
+		if data, err := readRegularLimited(f, 64<<10); err == nil {
 			report["cuda_version_file"] = f + ": " + firstLine(string(data))
 			if cudaToolkit == "" {
 				if m := regexp.MustCompile(`([0-9]+\.[0-9]+)`).FindStringSubmatch(string(data)); m != nil {
@@ -442,7 +532,8 @@ func toolGPUInfo() (string, bool) {
 			" r['cuda_torch']=torch.version.cuda\n" +
 			"except Exception as e:\n r['error']=type(e).__name__+': '+str(e)\n" +
 			"print(json.dumps(r))"
-		out, err := runShort(py, 20*time.Second, "-c", script)
+		// -I: modo aislado, no importa torch.py del cwd ni PYTHONPATH.
+		out, err := runShort(py, 20*time.Second, "-I", "-c", script)
 		torch["probado"] = true
 		var parsed map[string]any
 		if jerr := json.Unmarshal([]byte(firstLine(out)), &parsed); jerr == nil {

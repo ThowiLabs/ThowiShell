@@ -151,7 +151,10 @@ type installer struct {
 	in      io.Reader
 	runCmd  func(name string, args ...string) error
 	// chown y ensureUser solo en instalacion real (sin Prefix).
+	// chown: data/ y .env (del servicio). chownBase: base y binario
+	// (de root / solo lectura para el servicio, TS-21).
 	chown      func(path string) error
+	chownBase  func(path string) error
 	ensureUser func() error
 	removeUser func() error
 	healthOK   func(port int) bool
@@ -333,7 +336,7 @@ func (in *installer) plan() []string {
 	if in.opts.Install {
 		steps = append(steps,
 			"crear usuario de servicio "+serviceUser+" (sin login) si no existe",
-			"crear "+base+" y "+base+"/data (700, dueno "+serviceUser+")",
+			"crear "+base+" (root, servicio solo lectura) y "+base+"/data (700, dueno "+serviceUser+")",
 			"copiar el binario a "+filepath.Join(base, binaryName()),
 		)
 		if len(in.opts.EnvKeys) > 0 {
@@ -386,7 +389,15 @@ func (in *installer) port() int {
 func (in *installer) doInstall() error {
 	base := in.base()
 	binPath := filepath.Join(base, binaryName())
-	_, statErr := os.Stat(binPath)
+	// TS-21: el instalador corre como root sobre un directorio que
+	// el usuario del servicio puede haber plantado con symlinks.
+	// Base, data, .env y binario symlink se rechazan; nada se sigue.
+	for _, p := range []string{base, filepath.Join(base, "data"), filepath.Join(base, ".env"), binPath, binPath + ".bak"} {
+		if info, err := os.Lstat(p); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s es un symlink: instalacion rechazada por seguridad, revisalo a mano", p)
+		}
+	}
+	_, statErr := os.Lstat(binPath)
 	updating := statErr == nil
 
 	if in.ensureUser != nil {
@@ -397,17 +408,21 @@ func (in *installer) doInstall() error {
 	if updating {
 		in.serviceCmd("stop") // best effort: puede no estar corriendo
 	}
-	if err := os.MkdirAll(filepath.Join(base, "data"), 0o700); err != nil {
+	if err := ensureDirNoSymlink(base, 0o755); err != nil {
 		return err
 	}
-	// .env: fusionar parametros sin tocar el resto.
+	_ = os.Chmod(base, 0o755)
+	if err := ensureDirNoSymlink(filepath.Join(base, "data"), 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(filepath.Join(base, "data"), 0o700)
+	// .env: fusionar parametros sin tocar el resto, sin seguir symlink.
 	envPath := filepath.Join(base, ".env")
-	existing, _ := os.ReadFile(envPath)
+	existing, _ := readRegularLimited(envPath, 256<<10)
 	merged := mergeDotEnv(string(existing), in.opts.EnvKeys, in.opts.Env)
-	if err := os.WriteFile(envPath, []byte(merged), 0o600); err != nil {
+	if err := writeFileNoFollow(envPath, []byte(merged), 0o600); err != nil {
 		return err
 	}
-	_ = os.Chmod(envPath, 0o600)
 
 	// Binario con respaldo para poder revertir si no arranca.
 	backup := binPath + ".bak"
@@ -417,17 +432,30 @@ func (in *installer) doInstall() error {
 	if err := copyFile(in.exePath, binPath, 0o755); err != nil {
 		return fmt.Errorf("copiar binario: %w", err)
 	}
+	if in.chownBase != nil {
+		for _, p := range []string{base, binPath} {
+			if err := in.chownBase(p); err != nil {
+				return err
+			}
+		}
+	}
 	if in.chown != nil {
-		for _, p := range []string{base, filepath.Join(base, "data"), envPath} {
+		for _, p := range []string{filepath.Join(base, "data"), envPath} {
 			if err := in.chown(p); err != nil {
 				return err
 			}
 		}
-		// data/ puede traer archivos de una instalacion anterior.
-		_ = filepath.Walk(filepath.Join(base, "data"), func(p string, _ os.FileInfo, err error) error {
-			if err == nil {
-				_ = in.chown(p)
+		// data/ puede traer archivos de una instalacion anterior:
+		// chown sin seguir symlinks (Lchown en Linux; los symlinks
+		// plantados se saltan, nunca se chownea su destino).
+		_ = filepath.WalkDir(filepath.Join(base, "data"), func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
 			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			_ = in.chown(p)
 			return nil
 		})
 	}
@@ -444,13 +472,12 @@ func (in *installer) doInstall() error {
 				fmt.Errorf("el servicio no respondio en el puerto %d", in.port()))
 		}
 	} else if p, content, mode := in.serviceFile(); p != "" {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		if err := ensureDirNoSymlink(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, []byte(content), mode); err != nil {
+		if err := writeFileNoFollow(p, []byte(content), mode); err != nil {
 			return err
 		}
-		_ = os.Chmod(p, mode)
 		if err := in.serviceEnable(); err != nil {
 			return err
 		}
@@ -510,7 +537,12 @@ func (in *installer) doRemove() error {
 		}
 	}
 	if in.opts.Purge {
-		if err := os.RemoveAll(base); err != nil {
+		if info, err := os.Lstat(base); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			// Solo el enlace, nunca su destino.
+			if err := os.Remove(base); err != nil {
+				return err
+			}
+		} else if err := os.RemoveAll(base); err != nil {
 			return err
 		}
 		if in.removeUser != nil {
@@ -604,28 +636,39 @@ func (in *installer) serviceDisable() {
 	}
 }
 
+// copyFile copia a un temporal aleatorio O_EXCL en el directorio
+// destino y renombra: un symlink plantado en dst.tmp o en dst no se
+// sigue (rename sustituye el enlace, no su destino) (TS-21).
 func copyFile(src, dst string, mode os.FileMode) error {
 	if src == dst {
 		return nil
 	}
-	in, err := os.Open(src)
+	in, _, err := openRegular(src, -1)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	dir := filepath.Dir(dst)
+	if err := ensureDirNoSymlink(dir, 0o755); err != nil {
+		return err
+	}
+	out, err := os.CreateTemp(dir, ".thowishell-copia-*")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
+	defer os.Remove(tmp)
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil {
 		out.Close()
 		return err
 	}
 	if err := out.Close(); err != nil {
 		return err
 	}
-	_ = os.Chmod(tmp, mode)
 	return os.Rename(tmp, dst)
 }
 

@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // Permisos elevados para la herramienta shell (elevated:true):
@@ -39,6 +42,9 @@ func toolElevatedInfo() (string, bool) {
 // no arranco). sudoPass solo se usa en Linux con elevated.
 func runShellCommand(ctx context.Context, spec shellSpec, command, cwd string, env, envNames []string, elevated bool, sudoPass string) ([]byte, int, error) {
 	if elevated {
+		if err := validateSudoPass(sudoPass); err != nil {
+			return nil, -1, err
+		}
 		out, code, err := platformElevatedRun(ctx, spec, command, cwd, env, envNames, sudoPass)
 		if sudoPass != "" {
 			out = []byte(strings.ReplaceAll(string(out), sudoPass, "***"))
@@ -61,6 +67,27 @@ func runShellCommand(ctx context.Context, spec shellSpec, command, cwd string, e
 		return out, -1, err
 	}
 	return out, 0, nil
+}
+
+// validateSudoPass rechaza saltos de linea/NUL: con sudo -S todo lo
+// que siga al primer salto quedaria en stdin del comando (TS-18).
+func validateSudoPass(pass string) error {
+	if strings.ContainsAny(pass, "\r\n\x00") {
+		return fmt.Errorf("la contrasena de sudo no puede contener saltos de linea")
+	}
+	return nil
+}
+
+// psEncodedCommand codifica un script PowerShell como
+// -EncodedCommand (UTF-16LE + base64): el comando elevado viaja en
+// la linea de comandos, sin archivo temporal sustituible (TS-03).
+func psEncodedCommand(script string) string {
+	u := utf16.Encode([]rune(script))
+	b := make([]byte, 0, len(u)*2)
+	for _, c := range u {
+		b = append(b, byte(c), byte(c>>8))
+	}
+	return base64.StdEncoding.EncodeToString(b)
 }
 
 // psQuote cita un valor como cadena PowerShell de comillas simples.

@@ -41,16 +41,17 @@ func displayVersion() string {
 }
 
 type config struct {
-	ShowVersion     bool
-	User            string
-	Pass            string
-	Port            int
-	AppURL          string // opcional; vacio = derivar del request
-	DataDir         string
-	Shell           string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
-	TrustProxy      string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
-	TerminalTTLDays int    // TERMINAL_TTL_DAYS: dias sin cliente ni actividad (defecto 7, 0=nunca)
-	TunnelTTLHours  int    // TUNNEL_TTL_HOURS: caducidad de tuneles nuevos (defecto 24, 0=sin caducidad)
+	ShowVersion           bool
+	User                  string
+	Pass                  string
+	Port                  int
+	AppURL                string // opcional; vacio = derivar del request
+	DataDir               string
+	Shell                 string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
+	TrustProxy            string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
+	WebfetchAllowInternal bool   // WEBFETCH_ALLOW_INTERNAL=1: webfetch puede ir a IPs internas (defecto: solo publicas, TS-15)
+	TerminalTTLDays       int    // TERMINAL_TTL_DAYS: dias sin cliente ni actividad (defecto 7, 0=nunca)
+	TunnelTTLHours        int    // TUNNEL_TTL_HOURS: caducidad de tuneles nuevos (defecto 24, 0=sin caducidad)
 	// Guardian de recursos (0 = chequeo desactivado).
 	GuardianDiskPct         float64 // GUARDIAN_DISK_PCT (defecto 85)
 	GuardianDiskCriticalPct float64 // GUARDIAN_DISK_CRITICAL_PCT (defecto 95)
@@ -71,7 +72,7 @@ func exeDir() string {
 
 func parseDotEnv(path string) map[string]string {
 	out := map[string]string{}
-	raw, err := os.ReadFile(path)
+	raw, err := readRegularLimited(path, 256<<10)
 	if err != nil {
 		return out
 	}
@@ -168,6 +169,15 @@ func loadConfig(args []string) (config, error) {
 		cfg.DataDir = d
 	}
 	cfg.Shell = pick(*fShell, "SHELL_CMD")
+	if v := pick("", "WEBFETCH_ALLOW_INTERNAL"); v != "" {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "1", "true", "si", "sí", "yes":
+			cfg.WebfetchAllowInternal = true
+		case "0", "false", "no":
+		default:
+			return config{}, fmt.Errorf("WEBFETCH_ALLOW_INTERNAL invalido: %q (1 o 0)", v)
+		}
+	}
 	cfg.TrustProxy = pick(*fTrust, "TRUST_PROXY")
 	if v := pick("", "TERMINAL_TTL_DAYS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -281,7 +291,7 @@ func runCtx(ctx context.Context, args []string) error {
 			cfg.DataDir = filepath.Join(dir, "data")
 		}
 	}
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+	if err := secureDataDir(cfg.DataDir); err != nil {
 		return err
 	}
 	st, err := openStore(filepath.Join(cfg.DataDir, "thowishell.db"))
@@ -312,6 +322,7 @@ func runCtx(ctx context.Context, args []string) error {
 		log.Printf("clave de secretos permanentes: %v", err)
 	}
 	a.migrateWrappedPermanentes() // envueltos viejos: migran sin login
+	a.migrateTemporales()         // temporales viejos: a la clave separada
 	a.cleanupExpiredFill()        // enlaces vencidos: fuera token y tunel propio
 	a.cleanupExpiredLinks()
 	a.reconcileOwnedTunnels() // tuneles de enlaces ya sin dueno

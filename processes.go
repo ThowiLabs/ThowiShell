@@ -7,12 +7,13 @@ package main
 // absolutos, igual que la terminal: process_logs pide desde un
 // offset y recibe solo lo nuevo, sin repetir.
 //
-// Persistencia: la fila vive en SQLite. Si ThowiShell reinicia, un
-// proceso que siga vivo se re-detecta por pid y queda adoptado
-// (estado corriendo, se puede detener; sus logs anteriores se
-// pierden porque el buffer es en memoria y empieza de cero). Si ya
-// murio, queda marcado terminado con exit_code desconocido (-1).
-// Los terminados se limpian solos a las 24 h o con process_remove.
+// Persistencia: la fila vive en SQLite con la identidad del proceso
+// (starttime + boot-id, TS-13). Si ThowiShell reinicia, solo se
+// adopta si el pid sigue vivo Y su identidad coincide: un pid
+// reutilizado (o pid<=1, o filas viejas sin identidad) nunca se
+// adopta ni se mata. Sus logs anteriores se pierden (buffer en
+// memoria). Los terminados se limpian a las 24 h, con
+// process_remove, y como mucho se retienen procMaxRetained (TS-17).
 
 import (
 	"database/sql"
@@ -33,16 +34,20 @@ import (
 const (
 	procBufferBytes = 2 << 20 // logs: ultimos 2 MiB por proceso
 	procMaxRunning  = 32      // procesos simultaneos maximo
+	procMaxRetained = 64      // terminados retenidos maximo (los mas viejos salen)
 	procLogChunk    = 64 << 10
 	procKeepDone    = 24 * time.Hour
 )
 
-// logBuffer es un anillo con offset absoluto, como el replay de la
-// terminal: total cuenta todos los bytes desde el inicio y buffer
-// guarda solo la cola.
+// logBuffer es un anillo real con offset absoluto: total cuenta
+// todos los bytes desde el inicio y buf guarda solo la cola, sin
+// recopiar 2 MiB en cada escritura (TS-17). Crece bajo demanda
+// hasta max y luego sobrescribe circularmente.
 type logBuffer struct {
 	mu     sync.Mutex
-	buffer []byte
+	buf    []byte // capacidad <= max
+	head   int    // indice del byte mas viejo
+	length int    // bytes validos en el anillo
 	total  int64
 	max    int
 }
@@ -50,12 +55,44 @@ type logBuffer struct {
 func newLogBuffer(max int) *logBuffer { return &logBuffer{max: max} }
 
 func (b *logBuffer) write(p []byte) {
+	if len(p) == 0 {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.total += int64(len(p))
-	b.buffer = append(b.buffer, p...)
-	if len(b.buffer) > b.max {
-		b.buffer = append([]byte{}, b.buffer[len(b.buffer)-b.max:]...)
+	if len(p) >= b.max {
+		if cap(b.buf) < b.max {
+			b.buf = make([]byte, b.max)
+		}
+		b.buf = b.buf[:b.max]
+		copy(b.buf, p[len(p)-b.max:])
+		b.head, b.length = 0, b.max
+		return
+	}
+	if b.length+len(p) > cap(b.buf) {
+		// Crecer (doble, hasta max) linealizando el contenido.
+		newCap := cap(b.buf) * 2
+		if newCap < b.length+len(p) {
+			newCap = b.length + len(p)
+		}
+		if newCap > b.max {
+			newCap = b.max
+		}
+		nb := make([]byte, newCap)
+		for i := 0; i < b.length; i++ {
+			nb[i] = b.buf[(b.head+i)%cap(b.buf)]
+		}
+		b.buf, b.head = nb, 0
+	}
+	for _, c := range p {
+		if b.length < b.max {
+			b.buf[(b.head+b.length)%cap(b.buf)] = c
+			b.length++
+		} else {
+			b.buf[b.head] = c
+			b.head = (b.head + 1) % cap(b.buf)
+		}
 	}
 }
 
@@ -65,7 +102,7 @@ func (b *logBuffer) write(p []byte) {
 func (b *logBuffer) read(offset int64, limit int) (data []byte, desde, hasta int64, truncado bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	start := b.total - int64(len(b.buffer))
+	start := b.total - int64(b.length)
 	desde = offset
 	if desde < start {
 		desde = start
@@ -74,13 +111,16 @@ func (b *logBuffer) read(offset int64, limit int) (data []byte, desde, hasta int
 	if desde > b.total {
 		desde = b.total
 	}
-	data = b.buffer[desde-start:]
-	if len(data) > limit {
-		data = data[:limit]
+	n := b.total - desde
+	if n > int64(limit) {
+		n = int64(limit)
 	}
-	out := make([]byte, len(data))
-	copy(out, data)
-	return out, desde, desde + int64(len(out)), truncado
+	out := make([]byte, n)
+	base := int(desde - start)
+	for i := range out {
+		out[i] = b.buf[(b.head+base+i)%cap(b.buf)]
+	}
+	return out, desde, desde + n, truncado
 }
 
 func (b *logBuffer) tail(limit int) (data []byte, desde, hasta int64, truncado bool) {
@@ -107,6 +147,8 @@ type bgProcess struct {
 	Elevated   bool   `json:"elevado,omitempty"`
 	Adopted    bool   `json:"adoptado,omitempty"`
 	ShortcutID int64  `json:"shortcut_id,omitempty"`
+	ProcStart  string `json:"-"` // identidad: starttime/creacion (TS-13)
+	BootID     string `json:"-"`
 
 	mu       sync.Mutex
 	logs     *logBuffer
@@ -163,6 +205,10 @@ type procManager struct {
 	app *app
 	mu  sync.Mutex
 	all map[int64]*bgProcess
+	// reserved: huecos de arranque en curso (TS-17). Se reserva
+	// bajo mu antes de arrancar y se libera al registrar/fallar,
+	// para que arranques concurrentes no pasen el tope.
+	reserved int
 }
 
 func newProcManager(a *app) *procManager {
@@ -171,24 +217,38 @@ func newProcManager(a *app) *procManager {
 	return m
 }
 
-// loadPersisted re-detecta procesos de una ejecucion anterior: vivo
-// por pid = adoptado; muerto = terminado sin exit_code conocido.
+// loadPersisted re-detecta procesos de una ejecucion anterior:
+// solo se adopta si pid>1, sigue vivo y su identidad
+// (starttime+boot-id) coincide con la persistida (TS-13). En
+// cualquier otro caso queda terminado sin exit_code conocido y
+// nunca se mata ese pid.
 func (m *procManager) loadPersisted() {
 	rows, err := m.app.store.db.Query(
-		`SELECT id,name,command,cwd,pid,status,exit_code,started,ended,elevated,shortcut_id FROM processes ORDER BY id`)
+		`SELECT id,name,command,cwd,pid,status,exit_code,started,ended,elevated,shortcut_id,proc_start,boot_id FROM processes ORDER BY id`)
 	if err != nil {
 		return
 	}
-	defer rows.Close()
-	now := time.Now()
+	// Recoger primero y cerrar rows: con MaxOpenConns(1), un Exec
+	// dentro del bucle (persist/delete) se bloquea esperando la
+	// unica conexion que rows retiene.
+	type fila struct {
+		p        *bgProcess
+		exit     sql.NullInt64
+		elevated int
+	}
+	var filas []fila
 	for rows.Next() {
-		var p bgProcess
-		var exit sql.NullInt64
-		var elevated int
-		if err := rows.Scan(&p.ID, &p.Name, &p.Command, &p.Cwd, &p.PID, &p.Status,
-			&exit, &p.Started, &p.Ended, &elevated, &p.ShortcutID); err != nil {
+		f := fila{p: &bgProcess{}}
+		if err := rows.Scan(&f.p.ID, &f.p.Name, &f.p.Command, &f.p.Cwd, &f.p.PID, &f.p.Status,
+			&f.exit, &f.p.Started, &f.p.Ended, &f.elevated, &f.p.ShortcutID, &f.p.ProcStart, &f.p.BootID); err != nil {
 			continue
 		}
+		filas = append(filas, f)
+	}
+	rows.Close()
+	now := time.Now()
+	for _, f := range filas {
+		p, exit, elevated := f.p, f.exit, f.elevated
 		p.Elevated = elevated != 0
 		p.logs = newLogBuffer(procBufferBytes)
 		p.done = make(chan struct{})
@@ -197,19 +257,27 @@ func (m *procManager) loadPersisted() {
 			p.ExitCode = &code
 		}
 		if p.Status == "corriendo" {
-			if pidAlive(p.PID) {
+			if p.PID > 1 && procIdentityMatches(p.PID, p.ProcStart, p.BootID) {
 				p.Adopted = true
 				p.logs.write([]byte("[thowishell] proceso adoptado tras reinicio; los logs anteriores no se conservan\n"))
-				pid := p.PID
-				p.killFn = func(force bool) error { return killPIDTree(pid, force) }
-				go m.watchAdopted(&p)
+				pid, start, boot := p.PID, p.ProcStart, p.BootID
+				p.killFn = func(force bool) error {
+					if !pidAlive(pid) {
+						return nil
+					}
+					if !procIdentityMatches(pid, start, boot) {
+						return fmt.Errorf("pid %d ya no es el proceso adoptado (identidad distinta): no se mata", pid)
+					}
+					return killPIDTree(pid, force)
+				}
+				go m.watchAdopted(p)
 			} else {
 				p.Status = "terminado"
 				p.Ended = now.Unix()
 				code := -1
 				p.ExitCode = &code
 				close(p.done)
-				m.persist(&p)
+				m.persist(p)
 			}
 		} else {
 			close(p.done)
@@ -218,8 +286,9 @@ func (m *procManager) loadPersisted() {
 			_, _ = m.app.store.db.Exec(`DELETE FROM processes WHERE id=?`, p.ID)
 			continue
 		}
-		m.all[p.ID] = &p
+		m.all[p.ID] = p
 	}
+	m.pruneRetained()
 }
 
 // watchAdopted vigila un proceso adoptado: no somos su padre, asi que
@@ -227,7 +296,7 @@ func (m *procManager) loadPersisted() {
 func (m *procManager) watchAdopted(p *bgProcess) {
 	for {
 		time.Sleep(2 * time.Second)
-		if !pidAlive(p.PID) {
+		if !procIdentityMatches(p.PID, p.ProcStart, p.BootID) {
 			p.mu.Lock()
 			if p.Status == "corriendo" {
 				p.Status = "terminado"
@@ -259,11 +328,12 @@ func (m *procManager) persistLocked(p *bgProcess) {
 		elevated = 1
 	}
 	_, _ = m.app.store.db.Exec(
-		`INSERT INTO processes(id,name,command,cwd,pid,status,exit_code,started,ended,elevated)
-		 VALUES(?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO processes(id,name,command,cwd,pid,status,exit_code,started,ended,elevated,proc_start,boot_id)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET pid=excluded.pid,status=excluded.status,
-		   exit_code=excluded.exit_code,ended=excluded.ended`,
-		p.ID, p.Name, p.Command, p.Cwd, p.PID, p.Status, exit, p.Started, p.Ended, elevated)
+		   exit_code=excluded.exit_code,ended=excluded.ended,
+		   proc_start=excluded.proc_start,boot_id=excluded.boot_id`,
+		p.ID, p.Name, p.Command, p.Cwd, p.PID, p.Status, exit, p.Started, p.Ended, elevated, p.ProcStart, p.BootID)
 }
 
 func (m *procManager) runningCount() int {
@@ -276,6 +346,41 @@ func (m *procManager) runningCount() int {
 		p.mu.Unlock()
 	}
 	return n
+}
+
+// pruneRetained acota los terminados retenidos a procMaxRetained
+// (TS-17): salen los mas viejos de memoria y BD. Los corriendo no
+// se tocan. Se puede llamar con o sin m.mu tomado: lo toma dentro,
+// asi que el llamador NO debe tenerlo.
+func (m *procManager) pruneRetained() {
+	m.mu.Lock()
+	var done []*bgProcess
+	for _, p := range m.all {
+		p.mu.Lock()
+		if p.Status == "terminado" {
+			done = append(done, p)
+		}
+		p.mu.Unlock()
+	}
+	if len(done) <= procMaxRetained {
+		m.mu.Unlock()
+		return
+	}
+	sort.Slice(done, func(i, j int) bool {
+		if done[i].Ended != done[j].Ended {
+			return done[i].Ended < done[j].Ended
+		}
+		return done[i].ID < done[j].ID
+	})
+	var ids []int64
+	for _, p := range done[:len(done)-procMaxRetained] {
+		delete(m.all, p.ID)
+		ids = append(ids, p.ID)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		_, _ = m.app.store.db.Exec(`DELETE FROM processes WHERE id=?`, id)
+	}
 }
 
 func (m *procManager) get(id int64) *bgProcess {
@@ -333,12 +438,21 @@ func (m *procManager) sampleUsage(p *bgProcess) {
 // start arranca el proceso desacoplado. env ya trae env_secrets
 // inyectados; sudoPass solo para elevado en Linux.
 func (m *procManager) start(name, command, cwd string, env, envNames []string, elevated bool, sudoPass string) (*bgProcess, error) {
+	// Reserva de hueco bajo el mismo lock que cuenta (TS-17): sin
+	// esto, N arranques concurrentes veian hueco a la vez.
 	m.mu.Lock()
-	if m.runningCount() >= procMaxRunning {
+	if m.runningCount()+m.reserved >= procMaxRunning {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("limite de %d procesos simultaneos alcanzado", procMaxRunning)
 	}
+	m.reserved++
 	m.mu.Unlock()
+	release := func() {
+		m.mu.Lock()
+		m.reserved--
+		m.mu.Unlock()
+	}
+	defer release()
 	if name == "" {
 		name = command
 		if len(name) > 60 {
@@ -350,15 +464,17 @@ func (m *procManager) start(name, command, cwd string, env, envNames []string, e
 	if err != nil {
 		return nil, err
 	}
+	procStart, bootID := procIdentity(proc.pid)
 	p := &bgProcess{
 		Name: name, Command: command, Cwd: cwd, PID: proc.pid,
 		Status: "corriendo", Started: time.Now().Unix(), Elevated: elevated,
+		ProcStart: procStart, BootID: bootID,
 		logs: newLogBuffer(procBufferBytes), done: make(chan struct{}),
 		killFn: proc.kill,
 	}
 	res, err := m.app.store.db.Exec(
-		`INSERT INTO processes(name,command,cwd,pid,status,started,elevated) VALUES(?,?,?,?,?,?,?)`,
-		p.Name, p.Command, p.Cwd, p.PID, p.Status, p.Started, boolInt(elevated))
+		`INSERT INTO processes(name,command,cwd,pid,status,started,elevated,proc_start,boot_id) VALUES(?,?,?,?,?,?,?,?,?)`,
+		p.Name, p.Command, p.Cwd, p.PID, p.Status, p.Started, boolInt(elevated), p.ProcStart, p.BootID)
 	if err != nil {
 		_ = proc.kill(true)
 		return nil, err
@@ -403,6 +519,7 @@ func (m *procManager) start(name, command, cwd string, env, envNames []string, e
 		close(p.done)
 		m.persistLocked(p)
 		p.mu.Unlock()
+		m.pruneRetained()
 	}()
 	return p, nil
 }
@@ -470,8 +587,10 @@ func (m *procManager) remove(id int64) error {
 	return err
 }
 
-// cleanupDone borra terminados viejos (lo llama el bucle de limpieza).
+// cleanupDone borra terminados viejos (lo llama el bucle de limpieza)
+// y aplica el tope de retenidos.
 func (m *procManager) cleanupDone() {
+	defer m.pruneRetained()
 	cutoff := time.Now().Add(-procKeepDone).Unix()
 	m.mu.Lock()
 	for id, p := range m.all {
@@ -501,6 +620,9 @@ type bgHandle struct {
 // contrasena de sudo, salida a un pipe que lee el manager).
 func startBackground(spec shellSpec, command, cwd string, env, envNames []string, elevated bool, sudoPass string) (*bgHandle, error) {
 	if elevated {
+		if err := validateSudoPass(sudoPass); err != nil {
+			return nil, err
+		}
 		return platformElevatedStart(spec, command, cwd, env, envNames, sudoPass)
 	}
 	return startCmdBackground(exec.Command(spec.Path, spec.oneShotArgs(command)...), cwd, env, "")
@@ -540,6 +662,7 @@ func startCmdBackground(cmd *exec.Cmd, cwd string, env []string, stdinData strin
 		return nil, err
 	}
 	w.Close()
+	wantStart, wantBoot := procIdentity(cmd.Process.Pid)
 	if stdinW != nil {
 		go func() {
 			_, _ = io.WriteString(stdinW, stdinData)
@@ -559,7 +682,22 @@ func startCmdBackground(cmd *exec.Cmd, cwd string, env []string, stdinData strin
 			}
 			return -1
 		},
-		kill: func(force bool) error { return killPIDTree(cmd.Process.Pid, force) },
+		kill: func(force bool) error {
+			pid := cmd.Process.Pid
+			if pid <= 1 {
+				return fmt.Errorf("pid invalido: %d", pid)
+			}
+			// Si el hijo ya murio y el pid se reutilizo, no matar
+			// al nuevo ocupante: la identidad capturada al arrancar
+			// debe seguir coincidiendo (si se pudo capturar).
+			if !pidAlive(pid) {
+				return nil
+			}
+			if wantStart != "" && !procIdentityMatches(pid, wantStart, wantBoot) {
+				return fmt.Errorf("pid %d ya no es el proceso arrancado: no se mata", pid)
+			}
+			return killPIDTree(pid, force)
+		},
 	}, nil
 }
 

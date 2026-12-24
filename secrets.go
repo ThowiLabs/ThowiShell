@@ -28,7 +28,10 @@ import (
 // AES-256-GCM en SQLite y solo se inyecta como variable de entorno en
 // shell (env_secrets), sin pasar por el comando ni por la respuesta.
 //
-// Temporal: clave derivada de la APP_KEY persistida, expira en <=24 h.
+// Temporal: clave derivada de secrets.key (archivo separado de la
+// BD, TS-20), expira en <=24 h. Una copia de la BD sola ya no basta
+// para descifrarlo. Los temporales viejos (APP_KEY en la BD) migran
+// solos al listarlos/usarlos.
 // Permanente: clave del servidor guardada en data/secrets.key (600),
 // generada sola; usable tras reiniciar sin iniciar sesion. Compromiso:
 // quien tenga acceso a los datos del servidor puede descifrarlos,
@@ -94,12 +97,15 @@ func (a *app) serverSecretKey() ([]byte, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("sin directorio de datos para la clave de secretos")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := secureDataDir(dir); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(dir, "secrets.key")
 	read := func() ([]byte, error) {
-		raw, err := os.ReadFile(path)
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("clave de secretos es un symlink en %s: rechazado", path)
+		}
+		raw, err := readRegularLimited(path, 4096)
 		if err != nil {
 			return nil, err
 		}
@@ -108,6 +114,7 @@ func (a *app) serverSecretKey() ([]byte, error) {
 			return nil, fmt.Errorf("clave de secretos invalida en %s", path)
 		}
 		_ = os.Chmod(path, 0o600)
+		restrictDataACL(path)
 		return key, nil
 	}
 	if key, err := read(); err == nil {
@@ -162,16 +169,75 @@ func (a *app) unlockSecrets(pass string) {
 	}
 }
 
+// secretKey: permanente usa secrets.key tal cual; temporal deriva
+// de esa misma clave separada con separacion de dominio (TS-20).
+// Nunca de la APP_KEY que vive dentro de la BD.
 func (a *app) secretKey(kind string) ([]byte, error) {
-	if kind == "permanente" {
-		return a.serverSecretKey()
+	serverKey, err := a.serverSecretKey()
+	if err != nil {
+		return nil, err
 	}
+	if kind == "permanente" {
+		return serverKey, nil
+	}
+	sum := sha256.Sum256(append([]byte("thowishell-secreto-temporal-v2:"), serverKey...))
+	return sum[:], nil
+}
+
+// legacyTemporalKey: clave vieja de temporales (APP_KEY en BD).
+// Solo para migrar los anteriores a TS-20.
+func (a *app) legacyTemporalKey() ([]byte, error) {
 	appKey, err := a.store.appKey()
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(append([]byte("thowishell-secreto-temporal:"), appKey...))
 	return sum[:], nil
+}
+
+// migrateTemporales re-cifra temporales viejos con la clave
+// separada. Best-effort e idempotente.
+func (a *app) migrateTemporales() {
+	rows, err := a.store.db.Query(`SELECT id,ciphertext,nonce FROM secrets
+		WHERE kind='temporal' AND status='guardado' AND key_version<?`, secretKeyVersionServer)
+	if err != nil {
+		return
+	}
+	type item struct {
+		id        int64
+		ct, nonce string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.ct, &it.nonce); err == nil {
+			items = append(items, it)
+		}
+	}
+	rows.Close()
+	if len(items) == 0 {
+		return
+	}
+	oldKey, err := a.legacyTemporalKey()
+	if err != nil {
+		return
+	}
+	newKey, err := a.secretKey("temporal")
+	if err != nil {
+		return
+	}
+	for _, it := range items {
+		plain, err := decryptSecret(oldKey, it.ct, it.nonce)
+		if err != nil {
+			continue
+		}
+		ct, nonce, err := encryptSecret(newKey, plain)
+		if err != nil {
+			continue
+		}
+		_, _ = a.store.db.Exec(`UPDATE secrets SET ciphertext=?,nonce=?,key_version=? WHERE id=? AND key_version<?`,
+			ct, nonce, secretKeyVersionServer, it.id, secretKeyVersionServer)
+	}
 }
 
 // wrapKey: clave vieja de permanentes llenados por URL sin login.
@@ -427,10 +493,7 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, no
 	}
 	_ = allowWrap
 	wrapped := 0
-	keyVersion := 0
-	if kind == "permanente" {
-		keyVersion = secretKeyVersionServer
-	}
+	keyVersion := secretKeyVersionServer // temporal y permanente: clave separada
 	key, err := a.secretKey(kind)
 	if err != nil {
 		return err
@@ -473,6 +536,7 @@ func (a *app) saveSecretMode(id int64, name, kind, description, value string, no
 
 func (a *app) listSecrets() []secretRow {
 	a.migrateWrappedPermanentes()
+	a.migrateTemporales()
 	a.discardExpiredSecretRequests()
 	a.purgeExpiredSecrets()
 	rows, err := a.store.db.Query(`SELECT id,name,kind,description,note,status,expires,created,key_version FROM secrets ORDER BY status DESC, id`)
@@ -582,6 +646,19 @@ func (a *app) secretValue(name string) (string, error) {
 	if kind == "temporal" && expires > 0 && expires <= time.Now().Unix() {
 		a.deleteSecret(name)
 		return "", fmt.Errorf("secreto temporal %s expirado; pidelo de nuevo con secret_request", name)
+	}
+	if kind == "temporal" && keyVersion < secretKeyVersionServer {
+		a.migrateTemporales()
+		// Releer: si migro, el camino normal usa la clave separada.
+		var kv int
+		if err := a.store.db.QueryRow(`SELECT key_version FROM secrets WHERE name=?`, name).Scan(&kv); err == nil && kv >= secretKeyVersionServer {
+			return a.secretValue(name)
+		}
+		oldKey, err := a.legacyTemporalKey()
+		if err != nil {
+			return "", err
+		}
+		return decryptSecret(oldKey, ct, nonce)
 	}
 	if kind == "permanente" && wrapped == 1 {
 		a.migrateWrappedPermanentes() // envuelto viejo: migra sin login

@@ -25,10 +25,13 @@ import (
 //   - download_create: descargar un archivo (<=2 GB), descargas
 //     ilimitadas hasta expirar (max 24 h), revocable, con panel.
 //
-// El token de descarga se guarda cifrado con clave derivada de la
-// APP_KEY para que el panel logueado pueda copiar la URL; en BD tambien
-// va su hash para resolver la ruta publica. download_list por MCP no
-// devuelve token ni URL.
+// El token de descarga se guarda cifrado con clave derivada de
+// secrets.key (separada de la BD, TS-20) para que el panel logueado
+// pueda copiar la URL; en BD tambien va su hash para resolver la
+// ruta publica. download_list por MCP no devuelve token ni URL.
+// El enlace queda ligado al contenido creado (sha256 + inode +
+// mtime, TS-14): si el archivo cambia, se reemplaza o pasa a ser
+// symlink a otro, la descarga se rechaza.
 
 const (
 	linkTokenTTL   = 30 * time.Minute
@@ -592,32 +595,51 @@ type downloadRow struct {
 	nonce     string
 	tunnelID  int64
 	revoked   bool
+	hash      string
+	fileID    string
+	mtimeNs   int64
 }
 
+// downloadTokenKey deriva de secrets.key (TS-20), no de la APP_KEY
+// que vive en la misma BD que el token cifrado.
 func (a *app) downloadTokenKey() ([]byte, error) {
+	serverKey, err := a.serverSecretKey()
+	if err != nil {
+		return nil, err
+	}
+	return sha256Of(append([]byte("thowishell-descarga-token-v2:"), serverKey...)), nil
+}
+
+func (a *app) legacyDownloadTokenKey() ([]byte, error) {
 	appKey, err := a.store.appKey()
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256Of(append([]byte("thowishell-descarga-token:"), appKey...))
-	return sum, nil
+	return sha256Of(append([]byte("thowishell-descarga-token:"), appKey...)), nil
 }
 
 func (a *app) createDownload(path string, ttlHours int) (downloadRow, string, error) {
 	a.cleanupExpiredLinks()
-	info, err := os.Stat(path)
+	// Resolver symlinks una vez y ligar el enlace a ese contenido:
+	// abrir el destino real, exigir regular y hashearlo (TS-14).
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return downloadRow{}, "", err
 	}
-	if info.IsDir() {
-		return downloadRow{}, "", fmt.Errorf("%s es un directorio; comprime primero (zip/tar)", path)
-	}
-	if info.Size() > downloadMax {
-		return downloadRow{}, "", fmt.Errorf("archivo de %d bytes supera el limite de 2 GiB por enlace", info.Size())
-	}
-	abs, err := filepath.Abs(path)
+	abs, err := filepath.Abs(resolved)
 	if err != nil {
-		abs = path
+		abs = resolved
+	}
+	f, info, err := openRegular(abs, downloadMax)
+	if err != nil {
+		return downloadRow{}, "", err
+	}
+	hash, size, err := hashOpenedFile(f, downloadMax)
+	fid := fileIdentity(f)
+	mtimeNs := info.ModTime().UnixNano()
+	f.Close()
+	if err != nil {
+		return downloadRow{}, "", err
 	}
 	token := randToken(32)
 	key, err := a.downloadTokenKey()
@@ -629,8 +651,8 @@ func (a *app) createDownload(path string, ttlHours int) (downloadRow, string, er
 		return downloadRow{}, "", err
 	}
 	expires := time.Now().Add(time.Duration(clampTTL(ttlHours)) * time.Hour).Unix()
-	res, err := a.store.db.Exec(`INSERT INTO downloads(path,name,size,token_hash,token_enc,nonce,expires,created)
-		VALUES(?,?,?,?,?,?,?,?)`, abs, filepath.Base(abs), info.Size(), hashToken(token), enc, nonce, expires, time.Now().Unix())
+	res, err := a.store.db.Exec(`INSERT INTO downloads(path,name,size,token_hash,token_enc,nonce,expires,created,content_hash,file_id,mtime_ns)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, abs, filepath.Base(abs), size, hashToken(token), enc, nonce, expires, time.Now().Unix(), hash, fid, mtimeNs)
 	if err != nil {
 		return downloadRow{}, "", err
 	}
@@ -641,8 +663,9 @@ func (a *app) createDownload(path string, ttlHours int) (downloadRow, string, er
 		return downloadRow{}, "", err
 	}
 	_, _ = a.store.db.Exec(`UPDATE downloads SET base_url=?,tunnel_id=? WHERE id=?`, base, tunnelID, id)
-	row := downloadRow{ID: id, Path: abs, Name: filepath.Base(abs), Size: info.Size(),
-		Expires: expires, Status: "activo", Created: time.Now().Unix(), baseURL: base}
+	row := downloadRow{ID: id, Path: abs, Name: filepath.Base(abs), Size: size,
+		Expires: expires, Status: "activo", Created: time.Now().Unix(), baseURL: base,
+		hash: hash, fileID: fid, mtimeNs: mtimeNs}
 	return row, base + "/download/" + token, nil
 }
 
@@ -684,6 +707,12 @@ func (a *app) downloadURL(d downloadRow) string {
 		return ""
 	}
 	token, err := decryptSecret(key, d.tokenEnc, d.nonce)
+	if err != nil {
+		// Enlaces anteriores a TS-20: clave vieja derivada de APP_KEY.
+		if legacy, lerr := a.legacyDownloadTokenKey(); lerr == nil {
+			token, err = decryptSecret(legacy, d.tokenEnc, d.nonce)
+		}
+	}
 	if err != nil || d.baseURL == "" {
 		return ""
 	}
@@ -742,35 +771,59 @@ func (a *app) toolDownloadRevoke(raw json.RawMessage) (string, bool) {
 }
 
 // downloadServe: ruta publica. Descargas ilimitadas hasta expirar o
-// revocar; Range via ServeContent para reanudar.
+// revocar; Range via ServeContent para reanudar. Antes de servir se
+// verifica que el archivo sigue siendo el ligado al crear el enlace
+// (regular, tamano, inode, mtime y sha256 del contenido, TS-14):
+// reemplazo, symlink a otro archivo o edicion => 410. Enlaces
+// viejos sin hash (anteriores a TS-14) ya no sirven: crear uno nuevo.
 func (a *app) downloadServe(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	var id int64
-	var path, name string
-	var expires int64
+	var path, name, hash, fid string
+	var expires, size, mtimeNs int64
 	var revoked int
-	err := a.store.db.QueryRow(`SELECT id,path,name,expires,revoked FROM downloads WHERE token_hash=?`,
-		hashToken(token)).Scan(&id, &path, &name, &expires, &revoked)
+	err := a.store.db.QueryRow(`SELECT id,path,name,expires,revoked,size,content_hash,file_id,mtime_ns FROM downloads WHERE token_hash=?`,
+		hashToken(token)).Scan(&id, &path, &name, &expires, &revoked, &size, &hash, &fid, &mtimeNs)
+	gone := func(msg string) {
+		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Enlace no valido</h2><p class="muted">`+msg+`</p>`)
+	}
 	if err != nil || revoked == 1 || expires <= time.Now().Unix() {
 		a.cleanupExpiredLinks()
-		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Enlace no valido</h2><p class="muted">Este enlace expiro o fue revocado. Pide uno nuevo.</p>`)
+		gone("Este enlace expiro o fue revocado. Pide uno nuevo.")
 		return
 	}
-	f, err := os.Open(path)
+	if hash == "" || size < 0 || size > downloadMax {
+		gone("Este enlace es anterior a la verificacion de contenido. Pide uno nuevo.")
+		return
+	}
+	// No seguir un symlink plantado despues: la ruta guardada ya era
+	// la real; si ahora es symlink, el contenido no es el ligado.
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink != 0 {
+		gone("El archivo ya no esta disponible.")
+		return
+	}
+	f, info, err := openRegular(path, downloadMax)
 	if err != nil {
-		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Archivo no disponible</h2><p class="muted">El archivo ya no esta en el servidor.</p>`)
+		gone("El archivo ya no esta disponible.")
 		return
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		a.linkPage(w, r, http.StatusGone, "Descarga", `<h2>`+iconDownload+` Archivo no disponible</h2>`)
+	if info.Size() != size || info.ModTime().UnixNano() != mtimeNs ||
+		(fid != "" && fileIdentity(f) != fid) {
+		gone("El archivo cambio desde que se creo el enlace. Pide uno nuevo.")
+		return
+	}
+	gotHash, gotSize, err := hashOpenedFile(f, downloadMax)
+	if err != nil || gotHash != hash || gotSize != size {
+		gone("El archivo cambio desde que se creo el enlace. Pide uno nuevo.")
 		return
 	}
 	_, _ = a.store.db.Exec(`UPDATE downloads SET downloads=downloads+1 WHERE id=?`, id)
 	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(name, `"`, "")+`"`)
 	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	// Servir como mucho los bytes ligados, aunque el archivo creciera
+	// entre la verificacion y el envio.
+	http.ServeContent(w, r, name, info.ModTime(), io.NewSectionReader(f, 0, size))
 }
 
 // --- panel Descargas ---

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -32,9 +33,9 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (token_hash TEXT PRIMARY KEY, kind TEXT 
 CREATE TABLE IF NOT EXISTS secrets (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', ciphertext TEXT NOT NULL DEFAULT '', nonce TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '', fill_token_hash TEXT NOT NULL DEFAULT '', fill_expires INTEGER NOT NULL DEFAULT 0, fill_tunnel_id INTEGER NOT NULL DEFAULT 0, wrapped INTEGER NOT NULL DEFAULT 0, key_version INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (id INTEGER PRIMARY KEY, path TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL, tunnel_id INTEGER NOT NULL DEFAULT 0, size INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]', answer TEXT NOT NULL DEFAULT '', token_hash TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL, answered INTEGER NOT NULL DEFAULT 0, tunnel_id INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, token_hash TEXT NOT NULL, token_enc TEXT NOT NULL DEFAULT '', nonce TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL, downloads INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, tunnel_id INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY, path TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, token_hash TEXT NOT NULL, token_enc TEXT NOT NULL DEFAULT '', nonce TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL, downloads INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, tunnel_id INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, content_hash TEXT NOT NULL DEFAULT '', file_id TEXT NOT NULL DEFAULT '', mtime_ns INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY, fails INTEGER NOT NULL DEFAULT 0, window_start INTEGER NOT NULL DEFAULT 0, blocked_until INTEGER NOT NULL DEFAULT 0, level INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS processes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '', pid INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, exit_code INTEGER, started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, elevated INTEGER NOT NULL DEFAULT 0, shortcut_id INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS processes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '', pid INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, exit_code INTEGER, started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, elevated INTEGER NOT NULL DEFAULT 0, shortcut_id INTEGER NOT NULL DEFAULT 0, proc_start TEXT NOT NULL DEFAULT '', boot_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS taste_global (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS term_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, orden INTEGER NOT NULL DEFAULT 0, cwd TEXT NOT NULL DEFAULT '', estado TEXT NOT NULL DEFAULT 'viva', created INTEGER NOT NULL, last_activity INTEGER NOT NULL, last_client INTEGER NOT NULL, scrollback BLOB, total INTEGER NOT NULL DEFAULT 0, offset_base INTEGER NOT NULL DEFAULT 0, helper_addr TEXT NOT NULL DEFAULT '', helper_token TEXT NOT NULL DEFAULT '', shell_pid INTEGER NOT NULL DEFAULT 0, cols INTEGER NOT NULL DEFAULT 100, rows INTEGER NOT NULL DEFAULT 30, grupo TEXT NOT NULL DEFAULT '', panel INTEGER NOT NULL DEFAULT 0, division TEXT NOT NULL DEFAULT '', ratio REAL NOT NULL DEFAULT 0.5);
 CREATE TABLE IF NOT EXISTS shortcuts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT 'rayo', description TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
@@ -78,7 +79,35 @@ func sqliteURI(absSlash string) string {
 	return u.String()
 }
 
+// secureDBFiles fuerza 0600 en la BD y sus -wal/-shm (TS-20). En
+// Windows el chmod es casi cosmetico: la ACL la pone el instalador
+// sobre data/ y aqui se intenta tambien via restrictDataACL.
+func secureDBFiles(path string) {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+		restrictDataACL(p)
+	}
+}
+
+// secureDataDir fuerza 0700 en el directorio de datos (TS-20).
+func secureDataDir(dir string) error {
+	if err := ensureDirNoSymlink(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	restrictDataACL(dir)
+	return nil
+}
+
 func openStore(path string) (*store, error) {
+	// Crear la BD con 0600 antes de que SQLite la abra: si nace con
+	// el umask por defecto puede quedar legible por otros usuarios.
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		f.Close()
+	}
+	secureDBFiles(path)
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, err
@@ -115,9 +144,21 @@ func openStore(path string) (*store, error) {
 		_, _ = db.Exec("ALTER TABLE secrets ADD COLUMN " + col) // error si ya existe
 	}
 	_, _ = db.Exec("ALTER TABLE processes ADD COLUMN shortcut_id INTEGER NOT NULL DEFAULT 0")
+	// Identidad del proceso adoptado (TS-13): starttime + boot-id.
+	_, _ = db.Exec("ALTER TABLE processes ADD COLUMN proc_start TEXT NOT NULL DEFAULT ''")
+	_, _ = db.Exec("ALTER TABLE processes ADD COLUMN boot_id TEXT NOT NULL DEFAULT ''")
+	// Descarga ligada al contenido (TS-14).
+	for _, col := range []string{
+		"content_hash TEXT NOT NULL DEFAULT ''",
+		"file_id TEXT NOT NULL DEFAULT ''",
+		"mtime_ns INTEGER NOT NULL DEFAULT 0",
+	} {
+		_, _ = db.Exec("ALTER TABLE downloads ADD COLUMN " + col)
+	}
 	// Caducidad de tuneles: las filas viejas quedan sin caducidad
 	// (expires=0) y se muestran como tales; las nuevas caducan.
 	_, _ = db.Exec("ALTER TABLE tunnels ADD COLUMN expires INTEGER NOT NULL DEFAULT 0")
+	secureDBFiles(path) // el -wal/-shm nacen al ejecutar el esquema
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
@@ -141,6 +182,8 @@ func hashToken(t string) string {
 }
 
 // appKey se genera en el primer arranque y queda persistida en la DB.
+// Solo queda para descifrar datos viejos (temporales y tokens de
+// descarga anteriores a TS-20, que migran a la clave separada).
 func (s *store) appKey() ([]byte, error) {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key='app_key'`).Scan(&v)

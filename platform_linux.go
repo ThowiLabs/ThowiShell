@@ -126,7 +126,7 @@ func sessionTreePIDs(shellPID int) (pids []int, grupos map[int]bool) {
 		if err != nil {
 			continue
 		}
-		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		data, err := readRegularLimited(fmt.Sprintf("/proc/%d/stat", pid), 64<<10)
 		if err != nil {
 			continue
 		}
@@ -212,7 +212,7 @@ func killProcessTree(cmd *exec.Cmd) error {
 }
 
 func procValue(file, key string) string {
-	data, err := os.ReadFile(file)
+	data, err := readRegularLimited(file, 1<<20)
 	if err != nil {
 		return ""
 	}
@@ -241,7 +241,7 @@ func systemStats() []string {
 			lines = append(lines, "ram_disponible: "+v)
 		}
 	}
-	if data, err := os.ReadFile("/proc/uptime"); err == nil {
+	if data, err := readRegularLimited("/proc/uptime", 4096); err == nil {
 		if fields := strings.Fields(string(data)); len(fields) > 0 {
 			if secs, err := strconv.ParseFloat(fields[0], 64); err == nil {
 				lines = append(lines, "uptime: "+(time.Duration(secs)*time.Second).Round(time.Minute).String())

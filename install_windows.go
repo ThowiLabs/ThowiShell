@@ -114,7 +114,8 @@ func runInstallCommand(args []string) error {
 		in.svcStart = func() error { return windowsServiceControl("start") }
 		in.svcStop = func() error { return windowsServiceControl("stop") }
 		in.svcDelete = windowsServiceDelete
-		in.chown = func(path string) error { return restrictACL(path) }
+		in.chown = func(path string) error { return restrictACL(path, "M") }
+		in.chownBase = func(path string) error { return restrictACL(path, "RX") }
 		in.healthOK = func(port int) bool {
 			client := &http.Client{Timeout: time.Second}
 			for i := 0; i < 10; i++ {
@@ -137,10 +138,16 @@ func runInstallCommand(args []string) error {
 }
 
 // restrictACL deja el archivo/carpeta solo para Administradores,
-// SYSTEM y la cuenta virtual del servicio.
-func restrictACL(path string) error {
-	cmd := exec.Command("icacls", path, "/inheritance:r",
-		"/grant:r", "Administrators:F", "SYSTEM:F", windowsServiceAccount+":M")
+// SYSTEM y la cuenta virtual del servicio con el permiso dado
+// (M en data/.env, RX en base/binario: TS-21). icacls por ruta
+// absoluta, nunca PATH/cwd.
+func restrictACL(path, perm string) error {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	cmd := exec.Command(filepath.Join(sysRoot, "System32", "icacls.exe"), path, "/inheritance:r",
+		"/grant:r", "Administrators:F", "SYSTEM:F", windowsServiceAccount+":"+perm)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

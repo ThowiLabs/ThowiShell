@@ -51,6 +51,34 @@ func elevationInfo() elevatedInfo {
 	return info
 }
 
+// sudoArgs construye la invocacion sudo sin que la contrasena
+// pueda quedar en stdin del comando (TS-18):
+//   - si sudo no pide contrasena (cache/NOPASSWD), -n y sin stdin,
+//     aunque venga sudo_secret;
+//   - si la pide, -S lee una linea, y el comando se envuelve en
+//     sh con stdin a /dev/null: aunque sudo no la consumiera (la
+//     cache se activo entre la comprobacion y el arranque), el
+//     comando nunca la ve.
+func sudoArgs(sudo string, spec shellSpec, command string, envNames []string, sudoPass string) (args []string, stdin string) {
+	if len(envNames) > 0 {
+		args = append(args, "--preserve-env="+strings.Join(envNames, ","))
+	}
+	if sudoPass != "" && !sudoSinPassword(sudo) {
+		args = append(args, "-S", "-p", "")
+		stdin = sudoPass + "\n"
+		sh := "/bin/sh"
+		if _, err := os.Stat(sh); err != nil {
+			sh = "/usr/bin/sh"
+		}
+		args = append(args, "--", sh, "-c", `exec </dev/null; exec "$@"`, "thowishell-sudo", spec.Path)
+		args = append(args, spec.oneShotArgs(command)...)
+		return args, stdin
+	}
+	args = append(args, "-n", "--", spec.Path)
+	args = append(args, spec.oneShotArgs(command)...)
+	return args, ""
+}
+
 func platformElevatedRun(ctx context.Context, spec shellSpec, command, cwd string, env, envNames []string, sudoPass string) ([]byte, int, error) {
 	if os.Geteuid() == 0 {
 		return runShellCommand(ctx, spec, command, cwd, env, envNames, false, "")
@@ -59,19 +87,7 @@ func platformElevatedRun(ctx context.Context, spec shellSpec, command, cwd strin
 	if sudo == "" {
 		return nil, -1, fmt.Errorf("no se puede elevar: el proceso no es root y no hay sudo en esta maquina")
 	}
-	args := []string{}
-	if len(envNames) > 0 {
-		// sudo limpia el entorno; sin esto env_secrets se perderia.
-		// Requiere que sudoers permita preservarlas (SETENV/env_keep).
-		args = append(args, "--preserve-env="+strings.Join(envNames, ","))
-	}
-	if sudoPass != "" {
-		args = append(args, "-S", "-p", "")
-	} else {
-		args = append(args, "-n")
-	}
-	args = append(args, "--", spec.Path)
-	args = append(args, spec.oneShotArgs(command)...)
+	args, stdin := sudoArgs(sudo, spec, command, envNames, sudoPass)
 	cmd := exec.CommandContext(ctx, sudo, args...)
 	setProcessGroup(cmd)
 	cmd.Cancel = func() error { return killProcessTree(cmd) }
@@ -80,8 +96,8 @@ func platformElevatedRun(ctx context.Context, spec shellSpec, command, cwd strin
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	if sudoPass != "" {
-		cmd.Stdin = strings.NewReader(sudoPass + "\n")
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {

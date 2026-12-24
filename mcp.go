@@ -141,7 +141,7 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
 		{"name": "elevated_info", "description": "Dice si shell con elevated:true puede elevar en esta maquina y como: ya_elevado, puede_elevar, metodo (root, sudo-sin-password, sudo-con-secreto, administrador, uac, ninguno), sudo_disponible, sudo_sin_password, es_admin_windows y detalle accionable.",
 			"inputSchema": obj(map[string]any{})},
-		{"name": "webfetch", "description": "GET a una URL http/https. format: markdown (defecto, conversion basica), text o html. Tope 200 KB.",
+		{"name": "webfetch", "description": "GET a una URL http/https publica. format: markdown (defecto, conversion basica), text o html. Tope 200 KB. Por seguridad SSRF solo marca IPs publicas (localhost/LAN/metadata bloqueados, tambien en redirects); el usuario puede permitir internas con WEBFETCH_ALLOW_INTERNAL=1.",
 			"inputSchema": obj(map[string]any{"url": str, "format": str, "max_bytes": num}, "url")},
 		{"name": "share_file", "description": "Trae un archivo al cliente como bloque de contenido: imagen (png/jpg/gif/webp) como imagen, texto como recurso de texto y el resto como blob. Tope 10 MiB; para mas usa download_create.",
 			"inputSchema": obj(map[string]any{"path": str}, "path")},
@@ -302,7 +302,7 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 	case "glob":
 		return text(toolGlob(raw))
 	case "webfetch":
-		return text(toolWebfetch(raw))
+		return text(a.toolWebfetch(raw))
 	case "share_file":
 		return toolShareFile(raw)
 	case "request_upload":

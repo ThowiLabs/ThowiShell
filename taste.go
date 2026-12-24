@@ -224,8 +224,8 @@ func renderTasteMD(prefs []tastePref) string {
 }
 
 func tasteProjectPrefs(project string) []tastePref {
-	data, err := os.ReadFile(tasteFilePath(project))
-	if err != nil || len(data) > tasteMaxTotal {
+	data, err := readRegularLimited(tasteFilePath(project), tasteMaxTotal)
+	if err != nil {
 		return nil
 	}
 	return parseTasteMD(string(data))
@@ -284,8 +284,8 @@ func tasteReferences(project string) []map[string]any {
 		}
 		ref := map[string]any{"path": path, "bytes": info.Size(),
 			"nota": "reglas del proyecto: leelo con read antes de editar"}
-		if info.Size() <= 4096 {
-			if data, err := os.ReadFile(path); err == nil {
+		if info.Mode().IsRegular() && info.Size() <= 4096 {
+			if data, err := readRegularLimited(path, 4096); err == nil {
 				ref["contenido"] = string(data)
 			}
 		} else {

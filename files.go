@@ -16,10 +16,21 @@ import (
 // Herramientas de archivos estilo Gopencode: list, read, write, edit,
 // apply_patch y share_file. Todo como root.
 
+const listMaxEntries = 10000
+
 func listEntries(path, pattern string) (string, bool) {
-	entries, err := os.ReadDir(path)
+	dir, err := os.Open(path)
 	if err != nil {
 		return err.Error(), true
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(listMaxEntries + 1)
+	if err != nil && len(entries) == 0 {
+		return err.Error(), true
+	}
+	truncatedList := len(entries) > listMaxEntries
+	if truncatedList {
+		entries = entries[:listMaxEntries]
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var b strings.Builder
@@ -48,7 +59,11 @@ func listEntries(path, pattern string) (string, bool) {
 	if b.Len() == 0 {
 		return "(vacio)", false
 	}
-	return capOutput(b.String()), false
+	out := capOutput(b.String())
+	if truncatedList {
+		out += "[listado truncado a 10000 entradas]\n"
+	}
+	return out, false
 }
 
 func toolList(raw json.RawMessage) (string, bool) {
@@ -80,10 +95,13 @@ func toolRead(raw json.RawMessage) (string, bool) {
 	if info.IsDir() {
 		return listEntries(args.Path, "")
 	}
+	if !info.Mode().IsRegular() {
+		return "no es un archivo regular (FIFO/dispositivo): usa shell si de verdad quieres leerlo", true
+	}
 	if info.Size() > 20<<20 {
 		return "archivo demasiado grande para read (max 20 MiB); usa shell con sed/head o share_file", true
 	}
-	data, err := os.ReadFile(args.Path)
+	data, err := readRegularLimited(args.Path, 20<<20)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -163,7 +181,10 @@ func toolEdit(raw json.RawMessage) (string, bool) {
 	if err != nil {
 		return err.Error(), true
 	}
-	data, err := os.ReadFile(args.Path)
+	if len(args.NewText) > 5<<20 {
+		return "new_text demasiado grande (max 5 MiB)", true
+	}
+	data, err := readRegularLimited(args.Path, 20<<20)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -372,9 +393,15 @@ func toolApplyPatch(raw json.RawMessage) (string, bool) {
 	if err := json.Unmarshal(raw, &args); err != nil || strings.TrimSpace(args.Patch) == "" {
 		return "patch es obligatorio", true
 	}
+	if len(args.Patch) > 5<<20 {
+		return "patch demasiado grande (max 5 MiB)", true
+	}
 	files, err := parsePatch(args.Patch)
 	if err != nil {
 		return err.Error(), true
+	}
+	if len(files) > 100 {
+		return "patch con demasiados archivos (max 100)", true
 	}
 	type action struct {
 		path    string
@@ -393,7 +420,7 @@ func toolApplyPatch(raw json.RawMessage) (string, bool) {
 		if target == "" {
 			return "parche con ruta vacia", true
 		}
-		current, err := os.ReadFile(target)
+		current, err := readRegularLimited(target, 20<<20)
 		exists := err == nil
 		if err != nil && !os.IsNotExist(err) {
 			return err.Error(), true
@@ -455,10 +482,13 @@ func toolShareFile(raw json.RawMessage) ([]map[string]any, bool) {
 	if info.IsDir() {
 		return textBlock("es un directorio; usa list"), true
 	}
+	if !info.Mode().IsRegular() {
+		return textBlock("no es un archivo regular"), true
+	}
 	if info.Size() > shareMaxBytes {
 		return textBlock(fmt.Sprintf("archivo de %d bytes supera el tope de share_file (10 MiB); usa download_create", info.Size())), true
 	}
-	data, err := os.ReadFile(args.Path)
+	data, err := readRegularLimited(args.Path, shareMaxBytes)
 	if err != nil {
 		return textBlock(err.Error()), true
 	}

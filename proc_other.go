@@ -8,7 +8,15 @@ import (
 	"runtime"
 )
 
+func procIdentity(pid int) (string, string) { return "", "" }
+func procIdentityMatches(pid int, start, boot string) bool {
+	return false // sin identidad fiable no se adopta (TS-13)
+}
+
 func killPIDTree(pid int, force bool) error {
+	if pid <= 1 {
+		return fmt.Errorf("pid invalido: %d", pid)
+	}
 	proc, err := exec.LookPath("kill")
 	_ = proc
 	if err != nil {

@@ -158,10 +158,15 @@ Precedencia de configuración: argumentos > entorno > `.env` > defecto.
 | `APP_URL` | — | URL pública fija, opcional. Si se define, fija el issuer OAuth y valida el Host. Si no, se deriva de cada petición (proxies y dominios no fijos). |
 | `DATA_DIR` | `data` junto al binario | SQLite embebido y datos. Sin configuración de base de datos. |
 | `TERMINAL_TTL_DAYS` | `7` | Días que una sesión de terminal vive sin cliente ni actividad antes de expirar y limpiarse. `0` = nunca expira. |
+| `WEBFETCH_ALLOW_INTERNAL` | `0` | `1` permite que `webfetch` vaya a IPs internas (localhost/LAN). Por defecto solo marca IPs públicas (protección SSRF, también en redirects). Actívalo solo si lo necesitas: un agente inducido podría consultar servicios internos. |
 | `SHELL_CMD` | bash / PowerShell | Shell de la terminal y de la herramienta `shell`. En Windows: `pwsh` si existe, si no `powershell`, si no `cmd`. En Linux: `bash`, si no `sh`. Acepta ruta con espacios entre comillas y argumentos: `SHELL_CMD="C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo`. |
 
 La `APP_KEY` se genera sola en el primer arranque y queda persistida en
-la base de datos. Nunca se pide.
+la base de datos. Nunca se pide. Los secretos (temporales y
+permanentes) se cifran con `data/secrets.key`, un archivo separado de
+la base de datos: una copia de la BD sola no basta para descifrarlos.
+El directorio de datos se fuerza a `0700` y la BD a `0600` (en Windows,
+ACL restringida).
 
 Argumentos equivalentes: `-user`, `-pass`, `-port`, `-app-url`,
 `-data-dir`, `-env` (ruta del `.env`, defecto `.env`), `-shell` y
@@ -264,7 +269,11 @@ Herramientas (30): `list`, `read`, `write`, `edit`, `apply_patch`,
 
 - `read` va por secciones con números de línea; `apply_patch` aplica
   diffs multi-archivo todo o nada; `webfetch` devuelve markdown por
-  defecto; `share_file` trae un archivo/imagen al cliente (máx 10 MiB).
+  defecto y solo marca IPs públicas salvo
+  `WEBFETCH_ALLOW_INTERNAL=1`; `share_file` trae un
+  archivo/imagen al cliente (máx 10 MiB). Las lecturas de archivo
+  exigen archivo regular con tope (un FIFO no bloquea) y `grep`/`glob`
+  tienen presupuestos de escaneo.
 - `request_upload` y `question` generan una URL temporal con token de
   un solo uso (30 min, sin login; `APP_URL` o túnel Gradio propio que
   se detiene al terminar). Subida máxima 2 GiB en streaming.
@@ -291,9 +300,11 @@ y tras desconexiones (servidor, entrenamiento, watcher), con
 de 2 MiB), `process_list` muestra estado, exit_code y CPU/RAM, y
 `process_stop` detiene el arbol de procesos. Maximo 32 simultaneos.
 El registro vive en SQLite: si ThowiShell reinicia, un proceso que siga
-vivo se re-detecta por pid y queda adoptado (se puede detener; sus logs
-anteriores no se conservan), y uno muerto queda terminado con
-exit_code -1. Los terminados se limpian a las 24 h. En el panel, la
+vivo solo se adopta si su identidad (starttime + boot-id) coincide con
+la registrada: un pid reutilizado nunca se adopta ni se mata. Sus logs
+anteriores no se conservan, y uno muerto queda terminado con
+exit_code -1. Los terminados se limpian a las 24 h y se retienen como
+mucho 64. En el panel, la
 seccion **Procesos** lista, inicia (boton + modal), muestra logs en
 vivo y detiene con confirmacion.
 
@@ -524,8 +535,11 @@ hook recibe 404 hasta que le des la nueva.
 muere al descargar) y soporte Range. Se administra con
 `download_list`/`download_revoke` o en la pestaña **Descargas** del
 panel (`/downloads`), donde también se crea y se copia la URL. El
-token se guarda cifrado con la `APP_KEY` para que el panel pueda
-mostrar la URL; por MCP la URL solo sale al crear el enlace.
+token se guarda cifrado con clave derivada de `data/secrets.key` para
+que el panel pueda mostrar la URL; por MCP la URL solo sale al crear
+el enlace. El enlace queda ligado al contenido de ese momento
+(sha256 + inode + mtime): si el archivo cambia o se reemplaza, la
+descarga se rechaza y hay que crear un enlace nuevo.
 
 ## Secretos
 
@@ -542,7 +556,8 @@ Un permanente llenado por URL sin sesión queda usable de inmediato,
 sin esperar login.
 
 - **Temporal**: expira en máximo 24 h y se borra solo. Cifrado
-  AES-256-GCM con clave derivada de la `APP_KEY`.
+  AES-256-GCM con clave derivada de `data/secrets.key` (separada de
+  la BD: una copia de la BD sola no lo descifra).
 - **Permanente**: sin expiración. Cifrado AES-256-GCM con una clave
   del servidor guardada en `data/secrets.key` (permisos 600, generada
   sola en el primer arranque). No depende de tu contraseña ni de

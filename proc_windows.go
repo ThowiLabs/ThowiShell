@@ -18,11 +18,14 @@ import (
 
 // killPIDTree: taskkill /T (arbol completo); /F solo con force.
 func killPIDTree(pid int, force bool) error {
+	if pid <= 1 {
+		return fmt.Errorf("pid invalido: %d", pid)
+	}
 	args := []string{"/PID", strconv.Itoa(pid), "/T"}
 	if force {
 		args = append(args, "/F")
 	}
-	kill := exec.Command("taskkill", args...)
+	kill := exec.Command(system32Path("taskkill.exe"), args...)
 	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := kill.Run(); err != nil {
 		if !pidAlive(pid) {
@@ -36,6 +39,41 @@ func killPIDTree(pid int, force bool) error {
 		return nil
 	}
 	return nil
+}
+
+// system32Path: ruta absoluta en System32 (nunca PATH/cwd, TS-03/27).
+func system32Path(name string) string {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		sysRoot = `C:\Windows`
+	}
+	return filepath.Join(sysRoot, "System32", name)
+}
+
+// procIdentity: instante de creacion del proceso (FILETIME). Con el
+// pid identifica una encarnacion concreta; boot-id no aplica.
+func procIdentity(pid int) (string, string) {
+	if pid <= 1 {
+		return "", ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "", ""
+	}
+	defer windows.CloseHandle(h)
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
+		return "", ""
+	}
+	return strconv.FormatInt(creation.Nanoseconds(), 10), ""
+}
+
+func procIdentityMatches(pid int, start, boot string) bool {
+	if pid <= 1 || start == "" {
+		return false
+	}
+	cur, _ := procIdentity(pid)
+	return cur != "" && cur == start && pidAlive(pid)
 }
 
 func pidAlive(pid int) bool {
@@ -89,104 +127,41 @@ func procUsage(pid int) (cpuSecs float64, ramBytes uint64, ok bool) {
 	return cpuSecs, ramBytes, true
 }
 
-// platformElevatedStart: administrador directo; si no, UAC con un
-// wrapper que arranca el hijo elevado, redirige su salida a archivos
-// (entre niveles de integridad no hay pipe) y espera su fin. El
-// manager lee los archivos como si fueran el pipe de salida.
+// platformElevatedStart: administrador directo; si no, UAC con el
+// wrapper de elevated_windows.go (EncodedCommand, ACL en el temp,
+// pid por pipe validado por handle: TS-03). La salida del hijo va a
+// archivos que el manager lee como si fueran el pipe.
 func platformElevatedStart(spec shellSpec, command, cwd string, env, envNames []string, sudoPass string) (*bgHandle, error) {
 	if esAdmin() {
 		return startCmdBackground(exec.Command(spec.Path, spec.oneShotArgs(command)...), cwd, env, "")
 	}
-	dir, err := os.MkdirTemp("", "thowishell-proceso-")
+	dir, err := elevatedTempDir("thowishell-proceso-")
 	if err != nil {
 		return nil, err
 	}
 	outFile := filepath.Join(dir, "salida.txt")
 	errFile := filepath.Join(dir, "error.txt")
-	pidFile := filepath.Join(dir, "pid.txt")
-
-	var childPath string
-	var childArgs []string
-	if spec.base() == "cmd" {
-		script := filepath.Join(dir, "run.cmd")
-		if err := os.WriteFile(script, []byte("@echo off\r\n"+command+"\r\n"), 0o600); err != nil {
-			os.RemoveAll(dir)
-			return nil, err
-		}
-		childPath, childArgs = spec.Path, []string{"/C", script}
-	} else {
-		script := filepath.Join(dir, "run.ps1")
-		if err := os.WriteFile(script, []byte(command+"\r\n"), 0o600); err != nil {
-			os.RemoveAll(dir)
-			return nil, err
-		}
-		childPath = spec.Path
-		if spec.base() != "powershell" && spec.base() != "pwsh" {
-			childPath = "powershell.exe"
-		}
-		childArgs = []string{"-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script}
-	}
-	quoted := make([]string, len(childArgs))
-	for i, a := range childArgs {
-		quoted[i] = psQuote(a)
-	}
-	workDir := ""
-	if cwd != "" {
-		workDir = " -WorkingDirectory " + psQuote(cwd)
-	}
-	wrapper := fmt.Sprintf(`try {
-$p = Start-Process -FilePath %s -ArgumentList @(%s) -Verb RunAs -PassThru -RedirectStandardOutput %s -RedirectStandardError %s%s
-Set-Content -Path %s -Value $p.Id
-$p.WaitForExit()
-exit $p.ExitCode
-} catch {
-[Console]::Error.WriteLine($_.Exception.Message)
-exit 1223
-}`, psQuote(childPath), strings.Join(quoted, ","), psQuote(outFile), psQuote(errFile), workDir, psQuote(pidFile))
-
-	powershell := "powershell.exe"
-	if spec.base() == "powershell" || spec.base() == "pwsh" {
-		powershell = spec.Path
-	}
-	cmd := exec.Command(powershell, "-NoLogo", "-NoProfile", "-Command", wrapper)
-	setProcessGroup(cmd)
-	cmd.Env = env
-	if cwd != "" {
-		cmd.Dir = cwd
-	}
-	var wrapBuf strings.Builder
-	cmd.Stdout, cmd.Stderr = &wrapBuf, &wrapBuf
-	if err := cmd.Start(); err != nil {
+	ew, err := startElevatedWrapper(nil, spec, command, cwd, env, outFile, errFile)
+	if err != nil {
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	// Espera breve a que el UAC se acepte y exista el pid elevado.
-	childPID := 0
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		if raw, err := os.ReadFile(pidFile); err == nil {
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
-				childPID = pid
-				break
-			}
-		}
-		if !pidAlive(cmd.Process.Pid) {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if childPID == 0 {
-		_ = cmd.Wait()
+	// Espera a que el UAC se acepte y el wrapper anuncie el pid
+	// validado; si el wrapper muere antes, pidReady se cierra sin pid.
+	childPID, _, err := ew.childPID(2 * time.Minute)
+	if err != nil {
+		_ = killProcessTree(ew.cmd)
+		_ = ew.wait()
 		os.RemoveAll(dir)
-		msg := strings.TrimSpace(wrapBuf.String())
-		return nil, fmt.Errorf("elevacion cancelada o no disponible (UAC): %s. Acepta el aviso UAC en el escritorio o ejecuta thowishell.exe como administrador", msg)
+		msg := strings.TrimSpace(ew.stderr.String())
+		return nil, fmt.Errorf("elevacion cancelada o no disponible (UAC): %s %v. Acepta el aviso UAC en el escritorio o ejecuta thowishell.exe como administrador", msg, err)
 	}
 	reader := &tailFilesReader{files: []string{outFile, errFile}, done: make(chan struct{})}
 	return &bgHandle{
 		pid:    childPID,
 		output: reader,
 		wait: func() int {
-			err := cmd.Wait()
+			err := ew.wait()
 			reader.finish()
 			if err == nil {
 				return 0
@@ -197,10 +172,11 @@ exit 1223
 			return -1
 		},
 		kill: func(force bool) error {
-			// Matar el arbol elevado puede fallar por integridad.
-			err := killPIDTree(childPID, force)
+			// Matar el arbol elevado puede fallar por integridad;
+			// solo se mata el pid validado con su identidad.
+			err := ew.killChild(force)
 			if force {
-				_ = killProcessTree(cmd)
+				_ = killProcessTree(ew.cmd)
 			}
 			return err
 		},
@@ -258,11 +234,22 @@ func (r *tailFilesReader) Read(p []byte) (int, error) {
 		}
 		select {
 		case <-r.done:
-			// Ultima pasada por si quedo salida sin leer.
+			// Ultima pasada por si quedo salida sin leer, en
+			// chunks acotados (nunca el archivo entero en RAM).
 			for i, path := range r.files {
-				if data, err := os.ReadFile(path); err == nil && int64(len(data)) > r.offsets[i] {
-					r.buf = data[r.offsets[i]:]
-					r.offsets[i] = int64(len(data))
+				f, err := os.Open(path)
+				if err != nil {
+					continue
+				}
+				if _, err := f.Seek(r.offsets[i], 0); err == nil {
+					chunk := make([]byte, 8192)
+					if n, _ := f.Read(chunk); n > 0 {
+						r.offsets[i] += int64(n)
+						r.buf = chunk[:n]
+					}
+				}
+				f.Close()
+				if len(r.buf) > 0 {
 					break
 				}
 			}

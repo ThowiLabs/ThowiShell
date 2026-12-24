@@ -14,6 +14,9 @@ import (
 // killPIDTree mata el grupo de procesos (el proceso arranco con
 // Setpgid, su pid es el grupo): SIGTERM suave o SIGKILL con force.
 func killPIDTree(pid int, force bool) error {
+	if pid <= 1 {
+		return fmt.Errorf("pid invalido: %d (nunca se mata pid<=1 ni el grupo)", pid)
+	}
 	sig := syscall.SIGTERM
 	if force {
 		sig = syscall.SIGKILL
@@ -29,12 +32,48 @@ func killPIDTree(pid int, force bool) error {
 	return nil
 }
 
+// procIdentity: starttime de /proc/<pid>/stat (campo 22) + boot-id.
+// Juntos identifican una encarnacion concreta del pid (TS-13).
+func procIdentity(pid int) (start, boot string) {
+	if pid <= 1 {
+		return "", ""
+	}
+	data, err := readRegularLimited(fmt.Sprintf("/proc/%d/stat", pid), 64<<10)
+	if err != nil {
+		return "", ""
+	}
+	i := strings.LastIndex(string(data), ")")
+	if i < 0 {
+		return "", ""
+	}
+	fields := strings.Fields(string(data)[i+1:])
+	// fields[0]=state (campo 3); starttime=campo 22 -> fields[19].
+	if len(fields) < 20 {
+		return "", ""
+	}
+	bootRaw, _ := readRegularLimited("/proc/sys/kernel/random/boot_id", 4096)
+	return fields[19], strings.TrimSpace(string(bootRaw))
+}
+
+func procIdentityMatches(pid int, start, boot string) bool {
+	if pid <= 1 || start == "" {
+		return false
+	}
+	curStart, curBoot := procIdentity(pid)
+	if curStart == "" || curStart != start {
+		return false
+	}
+	// boot-id vacio en la fila (plataforma sin el) no invalida si el
+	// starttime coincide; si ambos existen deben coincidir.
+	return boot == "" || curBoot == "" || boot == curBoot
+}
+
 func pidAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
 	// Zombie = muerto aunque el pid exista (padre que no hizo Wait).
-	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+	if data, err := readRegularLimited(fmt.Sprintf("/proc/%d/stat", pid), 64<<10); err == nil {
 		if i := strings.LastIndex(string(data), ")"); i >= 0 {
 			fields := strings.Fields(string(data)[i+1:])
 			if len(fields) > 0 && fields[0] == "Z" {
@@ -49,7 +88,7 @@ func pidAlive(pid int) bool {
 
 // procUsage: segundos de CPU acumulados (utime+stime) y RAM residente.
 func procUsage(pid int) (cpuSecs float64, ramBytes uint64, ok bool) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	data, err := readRegularLimited(fmt.Sprintf("/proc/%d/stat", pid), 64<<10)
 	if err != nil {
 		return 0, 0, false
 	}
@@ -80,21 +119,9 @@ func platformElevatedStart(spec shellSpec, command, cwd string, env, envNames []
 	if sudo == "" {
 		return nil, fmt.Errorf("no se puede elevar: el proceso no es root y no hay sudo en esta maquina")
 	}
-	args := []string{}
-	if len(envNames) > 0 {
-		args = append(args, "--preserve-env="+strings.Join(envNames, ","))
+	if sudoPass == "" && !sudoSinPassword(sudo) {
+		return nil, fmt.Errorf("sudo pide contrasena: pide un secreto con secret_request y pasa sudo_secret con su nombre")
 	}
-	stdin := ""
-	if sudoPass != "" {
-		args = append(args, "-S", "-p", "")
-		stdin = sudoPass + "\n"
-	} else {
-		if !sudoSinPassword(sudo) {
-			return nil, fmt.Errorf("sudo pide contrasena: pide un secreto con secret_request y pasa sudo_secret con su nombre")
-		}
-		args = append(args, "-n")
-	}
-	args = append(args, "--", spec.Path)
-	args = append(args, spec.oneShotArgs(command)...)
+	args, stdin := sudoArgs(sudo, spec, command, envNames, sudoPass)
 	return startCmdBackground(exec.Command(sudo, args...), cwd, env, stdin)
 }

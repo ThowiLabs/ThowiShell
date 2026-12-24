@@ -671,41 +671,83 @@ descubrimiento es automático
 `/.well-known/oauth-authorization-server`). Si acepta cabeceras, usa
 `Authorization: Bearer TU_TOKEN`.
 
-## Tuneles Gradio
+## Tuneles (Gradio y Cloudflared)
 
-La pestana **Tuneles** publica un puerto local con una URL publica
-`https://<algo>.gradio.live`, sin abrir puertos ni dominio propio: el
-cliente FRP nativo de Gradio va dentro del binario (sin `frpc` ni
-descargas). El servicio local debe estar escuchando antes de crear el
-tunel. Los tuneles se guardan en SQLite y los activos se relanzan solos
-al arrancar ThowiShell, recuperando la misma URL. Detener conserva la
-fila para reactivarla; eliminar la borra.
+La pestana **Tuneles** publica un puerto local con una URL publica,
+sin abrir puertos ni dominio propio. Hay dos proveedores y un modo
+automatico; se eligen al crear, en el select **Proveedor** del modal:
+
+- **Auto** (defecto en el panel): prueba la salud de cada proveedor
+  sin crear nada (Gradio: su API entrega servidor FRP; cloudflared:
+  binario disponible o descargable para tu plataforma), arranca el
+  sano y, si el arranque falla, prueba el otro. En empate va Gradio
+  primero: su URL es estable al reiniciar y la terminal fluye por
+  SSE, cosa que el quick tunnel de Cloudflare no hace. La fila
+  guarda el proveedor concreto que arranco, nunca «auto».
+- **Gradio**: `https://<algo>.gradio.live` con el cliente FRP nativo
+  dentro del binario (sin `frpc` ni descargas). Al relanzar tras un
+  reinicio recupera la misma URL.
+- **Cloudflared**: quick tunnel de Cloudflare,
+  `https://<algo>.trycloudflare.com`, sin cuenta. Lo habla el binario
+  oficial `cloudflared`, resuelto en este orden: `CLOUDFLARED_BIN` si
+  lo defines, el `cloudflared` del PATH, o una copia gestionada en
+  `data/bin/` descargada de la ultima release oficial de GitHub con
+  SHA-256 verificado (se refresca a los 30 dias; si el refresco
+  falla se sigue con la copia verificada). Su URL cambia en cada
+  arranque y Cloudflare no soporta SSE en quick tunnels: panel,
+  login, OAuth y MCP funcionan, la terminal en vivo no fluye.
+
+El servicio local debe estar escuchando antes de crear el tunel. Los
+tuneles se guardan en SQLite con su proveedor (los creados antes de
+esta version quedan como Gradio) y los activos se relanzan solos al
+arrancar ThowiShell. Detener conserva la fila para reactivarla;
+eliminar la borra.
 
 Cada tunel activo se auto-verifica: cada minuto ThowiShell pide su
-URL publica y distingue el 404 propio de Gradio (registro perdido,
-tunel zombi) del 404 del servicio local. Con dos 404 de Gradio
-seguidos re-registra solo ese tunel, recuperando la misma URL, con
-tope de 6 recuperaciones por hora. El panel muestra el estado real
-(activo, verificando, recuperando o caido) y la hora de la ultima
-verificacion.
+URL publica y distingue el registro perdido en el relay (el 404
+propio de Gradio, o el 530/error 1033 de Cloudflare) de la respuesta
+del servicio local. Con dos sondas malas seguidas re-registra solo
+ese tunel (Gradio recupera la misma URL; cloudflared reinicia con
+URL nueva), con tope de 6 recuperaciones por hora. La sonda de un
+proveedor no se confunde con las marcas del otro. El panel muestra
+proveedor, estado real (activo, verificando, recuperando o caido) y
+la hora de la ultima verificacion.
 
-Por MCP es lo mismo: `tunnel_create` con `port` (y `name` y
-`ttl_hours` opcionales) devuelve la URL publica, `tunnel_list` lista
-y `tunnel_stop` detiene por `id`.
+Por MCP es lo mismo: `tunnel_create` con `port` y `provider`
+(`auto`, `gradio` o `cloudflared`; sin provider sigue siendo Gradio,
+como siempre) devuelve el tunel con su `provider` concreto, y con
+`providers` (ej. `["gradio", "cloudflared"]`) crea varios tuneles al
+mismo puerto como respaldo y devuelve la lista. `tunnel_list` lista
+con `provider` y `tunnel_stop` detiene por `id`.
+
+Al crear un tunel, el modal trae una seccion expandible
+**Avanzado** para apps que lo necesitan: **Host header** (el Host
+que recibe la app local), **Origen HTTPS**, **No verificar TLS del
+origen** y **Cabeceras extra** fijas (`Nombre: valor`, una por
+linea; maximo 20, sin Host ni `X-Forwarded-*`, que los gestiona el
+tunel). Por MCP son `http_host_header`, `origin_https`,
+`no_tls_verify` y `extra_headers` en `tunnel_create`. Los ajustes
+se guardan en SQLite y se reaplican al relanzar; con ajustes, un
+proxy HTTP local (solo loopback) aplica Host, cabeceras,
+`X-Forwarded-Host`/`X-Forwarded-Proto` y el TLS de origen para
+ambos proveedores, y a cloudflared se le pasan ademas
+`--http-host-header` y `--no-tls-verify`. Sin ajustes el trafico va
+directo como siempre. Ojo: las cabeceras extra quedan guardadas en
+la base de datos; no pongas secretos que no quieras ahi.
 
 Ojo con la seguridad: la URL publica no lleva la proteccion del
 panel; quien la tenga entra al servicio publicado tal cual, sin
 autenticacion anadida, y el trafico HTTP pasa en claro por el relay
-de Gradio/Hugging Face, que puede leerlo y modificarlo (el TLS es
-solo hasta el relay). Publica solo servicios con su propia
-autenticacion. Los puertos sensibles (SSH, bases de datos, Docker,
-RDP, VNC, paneles de administracion...) se deniegan, salvo el
-puerto propio de ThowiShell, cuyo panel ya pide login. Los tuneles
-nuevos caducan a las 24 h por defecto (`TUNNEL_TTL_HOURS` o
-`-tunnel-ttl-hours`, maximo 720; `0` = sin caducidad, solo si se
-pide expresamente, tambien por tunel con `ttl_hours`); al caducar
-se detienen y no se relanzan al arrancar. Los tuneles creados antes
-de esta version quedan sin caducidad y se muestran como tales.
+del proveedor (Gradio/Hugging Face o Cloudflare), que puede leerlo y
+modificarlo. Publica solo servicios con su propia autenticacion. Los
+puertos sensibles (SSH, bases de datos, Docker, RDP, VNC, paneles de
+administracion...) se deniegan, salvo el puerto propio de
+ThowiShell, cuyo panel ya pide login. Los tuneles nuevos caducan a
+las 24 h por defecto (`TUNNEL_TTL_HOURS` o `-tunnel-ttl-hours`,
+maximo 720; `0` = sin caducidad, solo si se pide expresamente,
+tambien por tunel con `ttl_hours`); al caducar se detienen y no se
+relanzan al arrancar. Los tuneles creados antes de esta version
+quedan sin caducidad y se muestran como tales.
 
 ## Panel
 

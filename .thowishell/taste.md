@@ -18,3 +18,4 @@ Preferencias del usuario para este proyecto. ThowiShell las entrega a los agente
 - [2026-12-24] Módulos borrables por carpeta sin romper compilación, activar/desactivar sin recompilar (via Muse)
 - [2026-12-24] Sin mencionar agentes de IA en README ni capturas (via Muse)
 - [2026-12-24] Capturas del repo en modo oscuro (via Muse)
+- [2026-12-24] En expandibles tipo Avanzado, el pico/chevron va dentro del recuadro, alineado con el texto, nunca fuera del borde; estilo Material y rota al abrir/cerrar (via Muse yahircuentadehost)

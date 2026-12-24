@@ -53,6 +53,7 @@ type config struct {
 	WebfetchAllowInternal bool   // WEBFETCH_ALLOW_INTERNAL=1: webfetch puede ir a IPs internas (defecto: solo publicas, TS-15)
 	TerminalTTLDays       int    // TERMINAL_TTL_DAYS: dias sin cliente ni actividad (defecto 7, 0=nunca)
 	TunnelTTLHours        int    // TUNNEL_TTL_HOURS: caducidad de tuneles nuevos (defecto 24, 0=sin caducidad)
+	CloudflaredBin        string // CLOUDFLARED_BIN opcional: ruta del binario cloudflared (vacio = PATH o copia gestionada verificada)
 	// Guardian de recursos (0 = chequeo desactivado).
 	GuardianDiskPct         float64 // GUARDIAN_DISK_PCT (defecto 85)
 	GuardianDiskCriticalPct float64 // GUARDIAN_DISK_CRITICAL_PCT (defecto 95)
@@ -210,6 +211,7 @@ func loadConfig(args []string) (config, error) {
 		}
 		cfg.TunnelTTLHours = *fTunTTL
 	}
+	cfg.CloudflaredBin = strings.TrimSpace(pick("", "CLOUDFLARED_BIN"))
 	for _, g := range []struct {
 		key string
 		dst *float64
@@ -351,6 +353,7 @@ func runCtx(ctx context.Context, args []string) error {
 	a := &app{cfg: cfg, store: st, limit: newLoginLimiter(st, trust)}
 	a.tunnels = newTunnelManager(st)
 	a.tunnels.ownPort = cfg.Port
+	a.tunnels.cloudflaredBin = cfg.CloudflaredBin
 	a.tunnels.defaultTTL = time.Duration(cfg.TunnelTTLHours) * time.Hour // 0 explicito = sin caducidad
 	a.procs = newProcManager(a)
 	a.metrics = newMetricsSampler()

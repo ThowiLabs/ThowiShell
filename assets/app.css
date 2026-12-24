@@ -90,7 +90,14 @@ input:hover,select:hover{background:var(--surface-container-highest)}
 input:focus,select:focus,textarea:focus{border:2px solid var(--primary);padding-left:13px}
 .search-form{display:flex;gap:10px;align-items:flex-start}.search-form input{flex:1;min-width:0}
 input[type=file]{height:auto;padding:12px 14px}
-input[type=checkbox],input[type=radio]{width:17px;height:17px;accent-color:var(--primary)}
+input[type=checkbox],input[type=radio]{width:17px;height:17px;accent-color:var(--primary);margin:0}
+.advanced{border:1px solid var(--outline-variant);border-radius:var(--radius-sm);padding:0 14px;margin-bottom:14px}
+.advanced summary{display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:700;font-size:13px;padding:13px 2px;color:var(--on-surface);list-style:none}
+.advanced summary::-webkit-details-marker{display:none}
+.advanced summary::before{content:'';flex:none;width:7px;height:7px;border-right:2px solid var(--on-surface-variant);border-bottom:2px solid var(--on-surface-variant);transform:rotate(-45deg);transition:transform .18s}
+.advanced[open] summary{margin-bottom:12px}
+.advanced[open] summary::before{transform:rotate(45deg)}
+.check-row{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--on-surface);font-weight:600;margin-bottom:14px;cursor:pointer}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-height:40px;padding:0 18px;border:1px solid transparent;border-radius:100px;font-weight:700;font-size:13px;background:var(--primary);color:var(--on-primary);box-shadow:var(--shadow);cursor:pointer;white-space:nowrap;transition:.18s}
 .btn:hover{filter:brightness(1.06)}
 .btn:active{transform:scale(.97)}

@@ -110,6 +110,7 @@ func toolDefs() []map[string]any {
 	}
 	str := map[string]any{"type": "string"}
 	strList := map[string]any{"type": "array", "items": str}
+	strMap := map[string]any{"type": "object", "additionalProperties": str}
 	num := map[string]any{"type": "integer"}
 	boolean := map[string]any{"type": "boolean"}
 	return []map[string]any{
@@ -155,11 +156,11 @@ func toolDefs() []map[string]any {
 			"inputSchema": obj(map[string]any{})},
 		{"name": "system_info", "description": "Hostname, SO/arquitectura, CPU, RAM, disco raiz y uptime.",
 			"inputSchema": obj(map[string]any{})},
-		{"name": "tunnel_create", "description": "Publica un puerto local con un tunel Gradio y devuelve su URL publica gradio.live. El servicio local debe estar escuchando ya. AVISO: la URL no lleva autenticacion anadida (quien la tenga entra al servicio) y el trafico HTTP pasa legible por el relay de Gradio; los puertos sensibles (SSH, bases de datos, Docker...) se deniegan. ttl_hours: caducidad del tunel (defecto 24 h o TUNNEL_TTL_HOURS; 0 = sin caducidad, solo si el usuario lo pide; maximo 720).",
-			"inputSchema": obj(map[string]any{"port": num, "name": str, "ttl_hours": num}, "port")},
-		{"name": "tunnel_list", "description": "Lista los tuneles Gradio con id, puerto, URL publica, estado y caducidad (expires, 0 = sin caducidad).",
+		{"name": "tunnel_create", "description": "Publica un puerto local con un tunel y devuelve su URL publica. provider: gradio (defecto, URL gradio.live estable al reiniciar), cloudflared (quick tunnel trycloudflare.com, URL nueva en cada arranque y sin SSE) o auto (prueba la salud de ambos, elige el sano y si el arranque falla prueba el otro; la respuesta trae el provider concreto que arranco). providers: lista de proveedores (ej. [\"gradio\",\"cloudflared\"]) para crear varios tuneles al mismo puerto como respaldo; devuelve una lista de tuneles. Usa provider o providers, no ambos. El servicio local debe estar escuchando ya. AVISO: la URL no lleva autenticacion anadida (quien la tenga entra al servicio) y el trafico HTTP pasa legible por el relay del proveedor; los puertos sensibles (SSH, bases de datos, Docker...) se deniegan. ttl_hours: caducidad del tunel (defecto 24 h o TUNNEL_TTL_HOURS; 0 = sin caducidad, solo si el usuario lo pide; maximo 720). Ajustes avanzados opcionales, persistidos y reaplicados al relanzar: http_host_header (Host que recibe la app local, ej. miapp.local), origin_https (el servicio local es HTTPS), no_tls_verify (no verificar el certificado del origen; implica origin_https) y extra_headers (objeto Nombre: valor con cabeceras fijas hacia la app; maximo 20, sin Host ni X-Forwarded-*). Con ajustes, un proxy local aplica Host/cabeceras/TLS para ambos proveedores.",
+			"inputSchema": obj(map[string]any{"port": num, "name": str, "ttl_hours": num, "provider": str, "providers": strList, "http_host_header": str, "origin_https": boolean, "no_tls_verify": boolean, "extra_headers": strMap}, "port")},
+		{"name": "tunnel_list", "description": "Lista los tuneles con id, puerto, provider (gradio o cloudflared), URL publica, estado y caducidad (expires, 0 = sin caducidad).",
 			"inputSchema": obj(map[string]any{})},
-		{"name": "tunnel_stop", "description": "Detiene un tunel Gradio por id. La fila se conserva y puede reactivarse desde el panel.",
+		{"name": "tunnel_stop", "description": "Detiene un tunel por id. La fila se conserva y puede reactivarse desde el panel.",
 			"inputSchema": obj(map[string]any{"id": num}, "id")},
 		{"name": "secret_request", "description": "Pide al usuario un dato sensible (token de HF, GitHub...) SIN verlo: devuelve una URL de llenado con token temporal de un solo uso (30 min, sin login; con APP_URL usa esa base y si no crea un tunel Gradio temporal que se detiene al guardar o expirar). Dale esa URL al usuario: ahi pega el valor y puede editar el nombre de la variable. Temporal expira en maximo 24 h; permanente queda cifrado con la clave del servidor y usable tras reiniciar sin iniciar sesion (los viejos de contrasena migran en el proximo login). note guarda una nota visible en secret_list y el panel (para que es el secreto). Si ya habia una solicitud pendiente para la misma variable, la anterior se descarta y su enlace deja de valer; sin llenar, la solicitud se descarta sola al expirar el enlace (30 min). Despues usa el secreto con shell y env_secrets, nunca lo imprimas.",
 			"inputSchema": obj(map[string]any{"name": str, "description": str, "kind": str, "ttl_hours": num, "note": str}, "name")},
@@ -367,18 +368,41 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		return text(a.toolDownloadRevoke(raw))
 	case "tunnel_create":
 		var args struct {
-			Port     int    `json:"port"`
-			Name     string `json:"name"`
-			TTLHours *int   `json:"ttl_hours"`
+			Port           int               `json:"port"`
+			Name           string            `json:"name"`
+			TTLHours       *int              `json:"ttl_hours"`
+			Provider       string            `json:"provider"`
+			Providers      []string          `json:"providers"`
+			HTTPHostHeader string            `json:"http_host_header"`
+			OriginHTTPS    bool              `json:"origin_https"`
+			NoTLSVerify    bool              `json:"no_tls_verify"`
+			ExtraHeaders   map[string]string `json:"extra_headers"`
 		}
 		if err := json.Unmarshal(raw, &args); err != nil || args.Port == 0 {
 			return text("port es obligatorio", true)
+		}
+		if args.Provider != "" && len(args.Providers) > 0 {
+			return text("usa provider o providers, no ambos", true)
 		}
 		ttlHours := -1
 		if args.TTLHours != nil {
 			ttlHours = *args.TTLHours
 		}
-		row, err := a.tm().createTTL(args.Name, args.Port, ttlHours)
+		opts := tunnelOptions{HTTPHostHeader: args.HTTPHostHeader, OriginHTTPS: args.OriginHTTPS,
+			NoTLSVerify: args.NoTLSVerify, ExtraHeaders: args.ExtraHeaders}
+		if len(args.Providers) > 0 {
+			rows, err := a.tm().createProvidersOpts(args.Name, args.Port, ttlHours, args.Providers, opts)
+			if err != nil {
+				return text(err.Error(), true)
+			}
+			out, _ := json.Marshal(rows)
+			return text(string(out), false)
+		}
+		provider := args.Provider
+		if provider == "" {
+			provider = providerGradio // compatibilidad: sin provider, como siempre
+		}
+		row, err := a.tm().createProviderOpts(args.Name, args.Port, ttlHours, provider, opts)
 		if err != nil {
 			return text(err.Error(), true)
 		}

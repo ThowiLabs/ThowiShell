@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS processes (id INTEGER PRIMARY KEY, name TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS taste_global (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, source TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS term_sessions (id TEXT PRIMARY KEY, name TEXT NOT NULL, orden INTEGER NOT NULL DEFAULT 0, cwd TEXT NOT NULL DEFAULT '', estado TEXT NOT NULL DEFAULT 'viva', created INTEGER NOT NULL, last_activity INTEGER NOT NULL, last_client INTEGER NOT NULL, scrollback BLOB, total INTEGER NOT NULL DEFAULT 0, offset_base INTEGER NOT NULL DEFAULT 0, helper_addr TEXT NOT NULL DEFAULT '', helper_token TEXT NOT NULL DEFAULT '', shell_pid INTEGER NOT NULL DEFAULT 0, cols INTEGER NOT NULL DEFAULT 100, rows INTEGER NOT NULL DEFAULT 30, grupo TEXT NOT NULL DEFAULT '', panel INTEGER NOT NULL DEFAULT 0, division TEXT NOT NULL DEFAULT '', ratio REAL NOT NULL DEFAULT 0.5);
 CREATE TABLE IF NOT EXISTS shortcuts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT 'rayo', description TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS tunnels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, port INTEGER NOT NULL, proxy TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', desired INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, expires INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS tunnels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, port INTEGER NOT NULL, proxy TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', desired INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, expires INTEGER NOT NULL DEFAULT 0, provider TEXT NOT NULL DEFAULT 'gradio', http_host_header TEXT NOT NULL DEFAULT '', origin_https INTEGER NOT NULL DEFAULT 0, no_tls_verify INTEGER NOT NULL DEFAULT 0, extra_headers TEXT NOT NULL DEFAULT '');
 `
 
 // sqliteDSN construye la URI file: que acepta modernc.org/sqlite
@@ -158,6 +158,23 @@ func openStore(path string) (*store, error) {
 	// Caducidad de tuneles: las filas viejas quedan sin caducidad
 	// (expires=0) y se muestran como tales; las nuevas caducan.
 	_, _ = db.Exec("ALTER TABLE tunnels ADD COLUMN expires INTEGER NOT NULL DEFAULT 0")
+	// Proveedor del tunel: las filas viejas son Gradio (defecto) y
+	// siguen funcionando tras reiniciar; el alias cloudflare de
+	// ThowiLabs-MCP se normaliza a cloudflared.
+	_, _ = db.Exec("ALTER TABLE tunnels ADD COLUMN provider TEXT NOT NULL DEFAULT 'gradio'")
+	_, _ = db.Exec(`UPDATE tunnels SET provider='gradio' WHERE provider IS NULL OR provider=''`)
+	_, _ = db.Exec(`UPDATE tunnels SET provider='cloudflared' WHERE provider='cloudflare'`)
+	// Ajustes avanzados del tunel (host header, origen HTTPS,
+	// no verificar TLS y cabeceras extra JSON): filas viejas
+	// quedan sin ajustes.
+	for _, col := range []string{
+		"http_host_header TEXT NOT NULL DEFAULT ''",
+		"origin_https INTEGER NOT NULL DEFAULT 0",
+		"no_tls_verify INTEGER NOT NULL DEFAULT 0",
+		"extra_headers TEXT NOT NULL DEFAULT ''",
+	} {
+		_, _ = db.Exec("ALTER TABLE tunnels ADD COLUMN " + col)
+	}
 	secureDBFiles(path) // el -wal/-shm nacen al ejecutar el esquema
 	abs, err := filepath.Abs(path)
 	if err != nil {

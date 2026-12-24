@@ -214,3 +214,19 @@ func TestDryRunNoTocaNada(t *testing.T) {
 		t.Fatal("dry-run creo archivos")
 	}
 }
+
+func TestWindowsServiceSID(t *testing.T) {
+	// Vectores conocidos: SID que Windows asigna a estos servicios.
+	casos := map[string]string{
+		"TestService":      "S-1-5-80-3892056402-659729507-4115993473-1921682939-1565901394",
+		"TrustedInstaller": "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+	}
+	for nombre, want := range casos {
+		if got := windowsServiceSID(nombre); got != want {
+			t.Fatalf("%s: SID %s, quiero %s", nombre, got, want)
+		}
+	}
+	if windowsServiceSID("thowishell") != windowsServiceSID("ThowiShell") {
+		t.Fatal("el SID debio ser igual sin importar mayusculas")
+	}
+}

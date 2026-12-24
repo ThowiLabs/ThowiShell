@@ -8,6 +8,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha1"
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 const (
@@ -23,6 +26,29 @@ const (
 	serviceUser    = "thowishell"
 	serviceName    = "thowishell"
 )
+
+// windowsServiceSID deriva el SID de la cuenta virtual de un servicio
+// (NT SERVICE\<nombre>) igual que Windows (RtlCreateServiceSid):
+// S-1-5-80- seguido del SHA-1 del nombre en mayusculas UTF-16LE,
+// partido en cinco uint32 little-endian. Usar el SID en icacls evita
+// resolver el nombre: la cuenta virtual no existe hasta que el SCM
+// crea el servicio, y pedirla antes da el error 1332 (sin asignacion
+// entre nombres de cuenta e identificadores de seguridad). Con el
+// SID la ACL se puede aplicar antes de crear el servicio y no
+// depende del idioma de Windows.
+func windowsServiceSID(name string) string {
+	units := utf16.Encode([]rune(strings.ToUpper(name)))
+	buf := make([]byte, 2*len(units))
+	for i, u := range units {
+		binary.LittleEndian.PutUint16(buf[2*i:], u)
+	}
+	h := sha1.Sum(buf)
+	parts := make([]string, 5)
+	for i := range parts {
+		parts[i] = strconv.FormatUint(uint64(binary.LittleEndian.Uint32(h[4*i:])), 10)
+	}
+	return "S-1-5-80-" + strings.Join(parts, "-")
+}
 
 type installOptions struct {
 	Install bool

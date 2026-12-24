@@ -21,7 +21,9 @@ import (
 
 func binaryName() string { return "thowishell.exe" }
 
-const windowsServiceAccount = `NT SERVICE\ThowiShell`
+// La cuenta virtual lleva el nombre exacto del servicio
+// (thowishell), no el nombre visible ThowiShell.
+const windowsServiceAccount = `NT SERVICE\` + serviceName
 
 type windowsServiceHandler struct{ args []string }
 
@@ -139,7 +141,8 @@ func runInstallCommand(args []string) error {
 
 // restrictACL deja el archivo/carpeta solo para Administradores (SID,
 // el nombre va localizado: en Windows en espanol es Administradores),
-// SYSTEM y la cuenta virtual del servicio con el permiso dado
+// SYSTEM y la cuenta virtual del servicio (por SID derivado,
+// ver windowsServiceSID) con el permiso dado
 // (M en data/.env, RX en base/binario: TS-21). icacls por ruta
 // absoluta, nunca PATH/cwd.
 func restrictACL(path, perm string) error {
@@ -148,7 +151,7 @@ func restrictACL(path, perm string) error {
 		sysRoot = `C:\Windows`
 	}
 	cmd := exec.Command(filepath.Join(sysRoot, "System32", "icacls.exe"), path, "/inheritance:r",
-		"/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", windowsServiceAccount+":"+perm)
+		"/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", "*"+windowsServiceSID(serviceName)+":"+perm)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

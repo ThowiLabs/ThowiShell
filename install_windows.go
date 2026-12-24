@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,6 +26,20 @@ type windowsServiceHandler struct{ args []string }
 
 func (h windowsServiceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
 	changes <- svc.Status{State: svc.StartPending}
+	// El SCM arranca con cwd C:\\Windows\\System32: sin esto, todo
+	// lo relativo (.env, data) se resolveria ahi y no junto al
+	// exe instalado. Log a data/thowishell.log para que el
+	// instalador pueda mostrar la causa si no arranca.
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		_ = os.Chdir(dir)
+		_ = os.MkdirAll(filepath.Join(dir, "data"), 0o700)
+		if lf, err := os.OpenFile(filepath.Join(dir, "data", "thowishell.log"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			defer lf.Close()
+			log.SetOutput(lf)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -116,7 +131,7 @@ func runInstallCommand(args []string) error {
 		in.chownBase = restrictACL
 		in.healthOK = func(port int) bool {
 			client := &http.Client{Timeout: time.Second}
-			for i := 0; i < 10; i++ {
+			for i := 0; i < 30; i++ {
 				resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/login", port))
 				if err == nil {
 					resp.Body.Close()
@@ -150,27 +165,72 @@ func restrictACL(path string) error {
 	return cmd.Run()
 }
 
+// windowsServiceCreate registra el servicio como ThowiLabs-MCP:
+// si ya existe se detiene, se borra y se recrea. UpdateConfig con
+// una Config parcial pasa ServiceType/ErrorControl a cero a
+// ChangeServiceConfig y Windows responde ERROR_INVALID_PARAMETER
+// ("El parametro no es correcto") al reinstalar. CreateService
+// entrecomilla la ruta con espacios (Program Files) y los args
+// absolutos --env/--data-dir evitan depender del cwd System32.
 func windowsServiceCreate(binPath string, args []string) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
 	}
 	defer m.Disconnect()
+	if old, err := m.OpenService(serviceName); err == nil {
+		_, _ = old.Control(svc.Stop)
+		for i := 0; i < 40; i++ {
+			status, qerr := old.Query()
+			if qerr != nil || status.State == svc.Stopped {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		_ = old.SetRecoveryActions(nil, 0)
+		if err := old.Delete(); err != nil {
+			old.Close()
+			return fmt.Errorf("borrar servicio anterior: %w", err)
+		}
+		old.Close()
+		if err := waitWindowsServiceDeleted(m); err != nil {
+			return err
+		}
+	}
 	cfg := mgr.Config{
 		DisplayName:      "ThowiShell",
 		Description:      "ThowiShell (terminal web y servidor MCP)",
 		StartType:        mgr.StartAutomatic,
+		DelayedAutoStart: true,
+		Dependencies:     windowsServiceDependencies,
+		ErrorControl:     mgr.ErrorNormal,
 		ServiceStartName: windowsServiceAccount,
-	}
-	if s, err := m.OpenService(serviceName); err == nil {
-		defer s.Close()
-		return s.UpdateConfig(cfg)
 	}
 	s, err := m.CreateService(serviceName, binPath, cfg, args...)
 	if err != nil {
 		return err
 	}
-	return s.Close()
+	defer s.Close()
+	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
+		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
+	}, 3600)
+	return nil
+}
+
+// waitWindowsServiceDeleted espera a que el SCM suelte el registro
+// marcado para borrar; recrear antes da ERROR_SERVICE_MARKED_FOR_DELETE.
+func waitWindowsServiceDeleted(m *mgr.Mgr) error {
+	for i := 0; i < 40; i++ {
+		s, err := m.OpenService(serviceName)
+		if err != nil {
+			return nil
+		}
+		s.Close()
+		time.Sleep(250 * time.Millisecond)
+	}
+	return fmt.Errorf("el servicio anterior sigue marcado para borrar; espera unos segundos y repite --install")
 }
 
 func windowsServiceControl(action string) error {
@@ -218,6 +278,11 @@ func windowsServiceDelete() error {
 	if err != nil {
 		return nil
 	}
-	defer s.Close()
-	return s.Delete()
+	_ = s.SetRecoveryActions(nil, 0)
+	if err := s.Delete(); err != nil {
+		s.Close()
+		return err
+	}
+	s.Close()
+	return waitWindowsServiceDeleted(m)
 }

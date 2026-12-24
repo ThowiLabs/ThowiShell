@@ -222,3 +222,42 @@ func TestWindowsServicioLocalSystem(t *testing.T) {
 		t.Fatalf("cuenta del servicio Windows %q, quiero LocalSystem", windowsServiceAccount)
 	}
 }
+
+// Sin PASS y sin BD previa, --install debe fallar claro antes de
+// tocar nada; con PASS o con BD previa pasa.
+func TestInstallSinCredenciales(t *testing.T) {
+	opts := installOptions{Install: true, Prefix: t.TempDir()}
+	in, _, _ := fakeInstaller(t, opts, "systemd")
+	if err := in.doInstall(); err == nil || !strings.Contains(err.Error(), "--user=") {
+		t.Fatalf("sin credenciales debio fallar claro: %v", err)
+	}
+	// Con BD previa (actualizacion) no exige credenciales.
+	base := in.base()
+	if err := os.MkdirAll(filepath.Join(base, "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "data", "thowishell.db"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.validateInstallCredentials(); err != nil {
+		t.Fatalf("con BD previa: %v", err)
+	}
+	// El error de health-check incluye la cola del log.
+	logPath := filepath.Join(base, "data", "thowishell.log")
+	_ = os.WriteFile(logPath, []byte("linea1\nsin admin: define USER y PASS\n"), 0o600)
+	if err := in.healthError(); !strings.Contains(err.Error(), "sin admin") {
+		t.Fatalf("healthError sin log: %v", err)
+	}
+}
+
+func TestWindowsServicioDependenciasRed(t *testing.T) {
+	want := []string{"Tcpip", "Dnscache"}
+	if len(windowsServiceDependencies) != len(want) {
+		t.Fatalf("dependencias %v, quiero %v", windowsServiceDependencies, want)
+	}
+	for i := range want {
+		if windowsServiceDependencies[i] != want[i] {
+			t.Fatalf("dependencias %v, quiero %v", windowsServiceDependencies, want)
+		}
+	}
+}

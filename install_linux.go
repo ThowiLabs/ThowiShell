@@ -81,7 +81,7 @@ func runInstallCommand(args []string) error {
 		in.chownBase = chownToRoot
 		in.healthOK = func(port int) bool {
 			client := &http.Client{Timeout: time.Second}
-			for i := 0; i < 10; i++ {
+			for i := 0; i < 30; i++ {
 				resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/login", port))
 				if err == nil {
 					resp.Body.Close()

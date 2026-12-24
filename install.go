@@ -32,6 +32,10 @@ const (
 // en icacls antes daba el error 1332.)
 const windowsServiceAccount = "LocalSystem"
 
+// windowsServiceDependencies: red lista antes de arrancar
+// (tuneles salientes), como ThowiLabs-MCP.
+var windowsServiceDependencies = []string{"Tcpip", "Dnscache"}
+
 type installOptions struct {
 	Install bool
 	Remove  bool
@@ -401,7 +405,54 @@ func (in *installer) port() int {
 	return 8080
 }
 
+// validateInstallCredentials: sin PASS (argumento o .env existente)
+// y sin base de datos previa, el servicio arrancaria sin admin y
+// saldria al instante ("sin admin"); mejor error claro antes de
+// tocar nada, con el comando correcto. Con BD previa el admin ya
+// existe y actualizar sin credenciales es valido.
+func (in *installer) validateInstallCredentials() error {
+	pass := in.opts.Env["PASS"]
+	if pass == "" {
+		pass = parseDotEnv(filepath.Join(in.base(), ".env"))["PASS"]
+	}
+	if pass != "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(in.base(), "data", "thowishell.db")); err == nil {
+		return nil
+	}
+	return fmt.Errorf("faltan credenciales del admin: instala con --user=TU_USUARIO --pass=TU_CLAVE (ejemplo: thowishell --install --user=Yahir --pass=tu-clave); sin eso el servicio no puede crear el admin y no arranca")
+}
+
+// serviceLogTail devuelve las ultimas lineas del log del servicio
+// para incluirlas en el error de health-check: sin esto el fallo
+// era un generico "no respondio" sin causa visible.
+func (in *installer) serviceLogTail() string {
+	for _, p := range []string{
+		filepath.Join(in.base(), "data", "thowishell.log"),
+		"/var/log/thowishell.log",
+	} {
+		raw, err := readRegularLimited(p, 64<<10)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) > 8 {
+			lines = lines[len(lines)-8:]
+		}
+		return "\nUltimas lineas del log (" + p + "):\n" + strings.Join(lines, "\n")
+	}
+	return ""
+}
+
+func (in *installer) healthError() error {
+	return fmt.Errorf("el servicio no respondio en el puerto %d (revisa que no este ocupado por otro programa)%s", in.port(), in.serviceLogTail())
+}
+
 func (in *installer) doInstall() error {
+	if err := in.validateInstallCredentials(); err != nil {
+		return err
+	}
 	base := in.base()
 	binPath := filepath.Join(base, binaryName())
 	// TS-21: el instalador corre como root sobre un directorio que
@@ -484,7 +535,7 @@ func (in *installer) doInstall() error {
 		}
 		if in.healthOK != nil && !in.healthOK(in.port()) {
 			return in.rollback(binPath, backup, updating,
-				fmt.Errorf("el servicio no respondio en el puerto %d", in.port()))
+				in.healthError())
 		}
 	} else if p, content, mode := in.serviceFile(); p != "" {
 		if err := ensureDirNoSymlink(filepath.Dir(p), 0o755); err != nil {
@@ -501,7 +552,7 @@ func (in *installer) doInstall() error {
 		}
 		if in.healthOK != nil && !in.healthOK(in.port()) {
 			return in.rollback(binPath, backup, updating,
-				fmt.Errorf("el servicio no respondio en el puerto %d", in.port()))
+				in.healthError())
 		}
 	} else {
 		in.printf("Sin gestor de servicios: arrancalo a mano con:")

@@ -108,8 +108,11 @@ sudo ./thowishell --install --dry-run   # ver que haria, sin tocar nada
 
 En Windows se instala como servicio de Windows (SCM, arranque
 automático) en `C:\Program Files\ThowiShell\`, con datos y `.env`
-ahí y permisos restringidos a Administradores, SYSTEM y la cuenta
-del servicio. Requiere una terminal como administrador:
+ahí y permisos restringidos a Administradores y SYSTEM. El
+servicio corre como **LocalSystem**, con permisos totales igual
+que root en Linux: la terminal y `shell` pueden con todo el
+sistema, y los límites vendrán después dentro de ThowiShell, no
+de la cuenta. Requiere una terminal como administrador:
 
 ```powershell
 .\thowishell.exe --install --user=Yahir --pass="tu-clave" --port=8080

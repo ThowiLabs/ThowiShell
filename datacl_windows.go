@@ -23,8 +23,7 @@ func restrictDataACL(path string) {
 	if user != "" && !strings.ContainsAny(user, " \t") {
 		grants = append(grants, user+":F")
 	}
-	// La cuenta virtual del servicio necesita acceso a data/.
-	grants = append(grants, windowsServiceAccount+":M")
+	// El servicio corre como LocalSystem: ya va arriba por SID.
 	cmd := exec.Command(icacls, append([]string{path, "/inheritance:r"}, grants...)...)
 	_ = cmd.Run()
 }

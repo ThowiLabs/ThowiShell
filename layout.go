@@ -76,10 +76,15 @@ func (a *app) pageHeadClass(r *http.Request, title, class string, extra ...strin
 	if r.URL.Path == "/login" || r.URL.Path == "/" {
 		canonical = origin + r.URL.Path
 	}
+	theme := themeInit
+	if nonce := cspNonce(r); nonce != "" {
+		theme = strings.Replace(theme, "<script>",
+			`<script nonce="`+nonce+`">`, 1)
+	}
 	return renderTemplate("layout", headData{
 		Title: title, Description: desc, Canonical: canonical,
 		URL: origin + r.URL.Path, OGImage: origin + assetURL("logo-512.webp"),
-		BodyClass: class, ThemeInit: template.HTML(themeInit),
+		BodyClass: class, ThemeInit: template.HTML(theme),
 		Extra: template.HTML(strings.Join(extra, "")),
 	})
 }

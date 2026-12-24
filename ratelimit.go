@@ -13,9 +13,14 @@ import (
 )
 
 // Rate limit de login persistente (SQLite): sobrevive a reinicios.
-// Dos contadores por intento fallido:
+// Tres contadores por intento fallido:
 //   - IP+usuario: 5 fallos en 15 min bloquea (fuerza bruta a una cuenta).
 //   - IP sola: 20 fallos en 15 min bloquea (credential stuffing).
+//   - Cuenta sola: 30 fallos en 15 min bloquea venga de la IP que venga
+//     (rotar IPs no anula el limite; el bloqueo nunca es permanente).
+// Antes de verificar la contrasena el intento se RESERVA (reserve):
+// los intentos en vuelo cuentan contra el tope, asi una rafaga en
+// paralelo no pasa el bloqueo antes de registrar los fallos.
 // El bloqueo crece por nivel: 1, 5, 15 y 60 minutos maximo. Nunca es
 // permanente. Un login correcto limpia ambos contadores de esa IP.
 // El nivel se olvida tras 24 h sin fallos; los registros viejos se
@@ -25,6 +30,7 @@ const (
 	loginWindow      = 15 * time.Minute
 	loginMaxUserIP   = 5
 	loginMaxIP       = 20
+	loginMaxAccount  = 30
 	loginLevelMemory = 24 * time.Hour
 	loginRecordTTL   = 7 * 24 * time.Hour
 )
@@ -32,10 +38,11 @@ const (
 var loginBlockSteps = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
 
 type loginLimiter struct {
-	db    *sql.DB
-	trust proxyTrust
-	now   func() time.Time
-	mu    sync.Mutex
+	db       *sql.DB
+	trust    proxyTrust
+	now      func() time.Time
+	mu       sync.Mutex
+	inflight map[string]int // intentos reservados aun verificando
 }
 
 func newLoginLimiter(st *store, trust proxyTrust) *loginLimiter {
@@ -46,12 +53,24 @@ func newLoginLimiter(st *store, trust proxyTrust) *loginLimiter {
 	return l
 }
 
-func loginKeys(ip, user string) (ipKey, userKey string) {
+func loginKeys(ip, user string) (ipKey, userKey, accountKey string) {
 	user = strings.ToLower(strings.TrimSpace(user))
 	if len(user) > 128 {
 		user = user[:128]
 	}
-	return "ip:" + ip, "ipuser:" + ip + "|" + user
+	return "ip:" + ip, "ipuser:" + ip + "|" + user, "user:" + user
+}
+
+// loginCounters: las tres claves con su tope, en orden de chequeo.
+func loginCounters(ip, user string) []struct {
+	key string
+	max int
+} {
+	ipKey, userKey, accountKey := loginKeys(ip, user)
+	return []struct {
+		key string
+		max int
+	}{{userKey, loginMaxUserIP}, {ipKey, loginMaxIP}, {accountKey, loginMaxAccount}}
 }
 
 // retryAfter dice si ip/usuario esta bloqueado y cuanto falta.
@@ -62,9 +81,9 @@ func (l *loginLimiter) retryAfter(ip, user string) (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	ipKey, userKey := loginKeys(ip, user)
 	var worst time.Duration
-	for _, key := range []string{ipKey, userKey} {
+	for _, kc := range loginCounters(ip, user) {
+		key := kc.key
 		var blockedUntil int64
 		err := l.db.QueryRow(`SELECT blocked_until FROM login_attempts WHERE key=?`, key).Scan(&blockedUntil)
 		if err != nil {
@@ -88,19 +107,113 @@ func (l *loginLimiter) recordFail(ip, user string) time.Duration {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.recordFailLocked(ip, user)
+}
+
+// recordFailLocked: el llamador ya tiene l.mu.
+func (l *loginLimiter) recordFailLocked(ip, user string) time.Duration {
 	now := l.now()
 	_, _ = l.db.Exec(`DELETE FROM login_attempts WHERE updated < ?`, now.Add(-loginRecordTTL).Unix())
-	ipKey, userKey := loginKeys(ip, user)
 	var blocked time.Duration
-	for _, kc := range []struct {
-		key string
-		max int
-	}{{userKey, loginMaxUserIP}, {ipKey, loginMaxIP}} {
+	for _, kc := range loginCounters(ip, user) {
 		if d := l.failKey(kc.key, kc.max, now); d > blocked {
 			blocked = d
 		}
 	}
 	return blocked
+}
+
+// reserve aparta el intento ANTES de verificar la contrasena: si ya
+// hay bloqueo vigente, o los fallos de la ventana mas los intentos en
+// vuelo alcanzan el tope de algun contador, devuelve (espera, true)
+// sin verificar nada. Si reserva, el llamador debe cerrar con
+// finishFail, finishSuccess o release (error ajeno al intento).
+func (l *loginLimiter) reserve(ip, user string) (time.Duration, bool) {
+	if l == nil || l.db == nil {
+		return 0, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	counters := loginCounters(ip, user)
+	for _, kc := range counters {
+		var fails int
+		var windowStart, blockedUntil int64
+		err := l.db.QueryRow(`SELECT fails,window_start,blocked_until FROM login_attempts WHERE key=?`, kc.key).
+			Scan(&fails, &windowStart, &blockedUntil)
+		if err != nil && err != sql.ErrNoRows {
+			log.Printf("rate limit login: %v", err)
+			continue
+		}
+		if d := time.Unix(blockedUntil, 0).Sub(now); d > 0 {
+			return d, true
+		}
+		if windowStart == 0 || now.Sub(time.Unix(windowStart, 0)) > loginWindow {
+			fails = 0
+		}
+		if fails+l.inflight[kc.key] >= kc.max {
+			// Tope alcanzado entre fallos e intentos en vuelo: la
+			// espera es corta si solo es concurrencia (al terminar
+			// un intento se libera hueco); si son fallos, lo que
+			// queda de ventana.
+			retry := 5 * time.Second
+			if fails >= kc.max && windowStart > 0 {
+				if d := time.Unix(windowStart, 0).Add(loginWindow).Sub(now); d > retry {
+					retry = d
+				}
+			}
+			return retry, true
+		}
+	}
+	if l.inflight == nil {
+		l.inflight = map[string]int{}
+	}
+	for _, kc := range counters {
+		l.inflight[kc.key]++
+	}
+	return 0, false
+}
+
+func (l *loginLimiter) unreserveLocked(ip, user string) {
+	for _, kc := range loginCounters(ip, user) {
+		if l.inflight[kc.key] > 0 {
+			l.inflight[kc.key]--
+		}
+	}
+}
+
+// release cierra una reserva sin contar fallo ni exito (p. ej. el
+// semaforo de Argon2 estaba lleno y no se llego a verificar).
+func (l *loginLimiter) release(ip, user string) {
+	if l == nil || l.db == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unreserveLocked(ip, user)
+}
+
+// finishFail cierra la reserva contando el fallo, todo bajo el mismo
+// mutex: ningun intento nuevo puede colarse entre liberar y contar.
+func (l *loginLimiter) finishFail(ip, user string) time.Duration {
+	if l == nil || l.db == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unreserveLocked(ip, user)
+	return l.recordFailLocked(ip, user)
+}
+
+// finishSuccess cierra la reserva y limpia los contadores.
+func (l *loginLimiter) finishSuccess(ip, user string) {
+	if l == nil || l.db == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unreserveLocked(ip, user)
+	l.recordSuccessLocked(ip, user)
 }
 
 func (l *loginLimiter) failKey(key string, max int, now time.Time) time.Duration {
@@ -147,29 +260,48 @@ func (l *loginLimiter) failKey(key string, max int, now time.Time) time.Duration
 	return blocked
 }
 
-// recordSuccess limpia los contadores de esa IP tras entrar bien.
+// recordSuccess limpia los contadores tras entrar bien (quien sabe la
+// contrasena no necesita seguir castigado por fallos ajenos).
 func (l *loginLimiter) recordSuccess(ip, user string) {
 	if l == nil || l.db == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	ipKey, userKey := loginKeys(ip, user)
-	_, _ = l.db.Exec(`DELETE FROM login_attempts WHERE key IN (?,?)`, ipKey, userKey)
+	l.recordSuccessLocked(ip, user)
+}
+
+func (l *loginLimiter) recordSuccessLocked(ip, user string) {
+	ipKey, userKey, accountKey := loginKeys(ip, user)
+	_, _ = l.db.Exec(`DELETE FROM login_attempts WHERE key IN (?,?,?)`, ipKey, userKey, accountKey)
 }
 
 // --- IP real y deteccion de proxy ---
 
 // proxyTrust decide de quien se aceptan cabeceras de proxy
-// (X-Forwarded-For, X-Real-IP, Forwarded, CF-Connecting-IP):
-//   - auto (defecto): solo si la conexion viene de loopback o red
-//     privada (tunel Gradio, Caddy/nginx en la misma maquina o LAN,
-//     contenedor). Una conexion directa de IP publica NO puede
-//     falsificar su IP con cabeceras.
+// (X-Forwarded-For, X-Real-IP, Forwarded, CF-Connecting-IP,
+// X-Forwarded-Proto). Solo se leen si la conexion directa viene de un
+// proxy confiable; el resto manda la IP de la conexion, digan lo que
+// digan las cabeceras:
+//   - auto (defecto): solo loopback (127.0.0.0/8 y ::1). Es el caso
+//     cloudflared/Caddy/nginx/tunel en la misma maquina: el proxy
+//     conecta desde loopback y la IP real viaja en la cabecera que el
+//     proxy garantiza (CF-Connecting-IP tras Cloudflare, XFF tras
+//     Caddy/nginx). Un cliente de la LAN o de internet conecta con su
+//     IP real y NO puede suplantar otra con cabeceras.
+//   - lista de IP/CIDR separados por comas: solo esos proxies exactos
+//     (p. ej. el contenedor o la maquina del proxy en la LAN:
+//     TRUST_PROXY=172.17.0.1 o TRUST_PROXY=192.168.1.10/32). Pon el
+//     CIDR mas estrecho posible; una red ancha deja suplantar a
+//     cualquiera dentro de ella.
 //   - siempre: confiar siempre (solo si el puerto no es alcanzable
-//     sin pasar por el proxy).
+//     sin pasar por el proxy; si lo es, cualquiera falsifica su IP).
 //   - nunca: ignorar cabeceras, usar siempre la IP de la conexion.
-//   - lista de IP/CIDR separados por comas: solo esos proxies.
+//
+// El proxy confiable debe sobrescribir o borrar esas cabeceras en lo
+// que reenvia (cloudflared y Caddy/nginx bien configurados lo hacen);
+// si las deja pasar tal cual, el cliente puede inyectarlas a traves
+// del proxy.
 type proxyTrust struct {
 	mode string
 	nets []netip.Prefix
@@ -192,6 +324,9 @@ func parseProxyTrust(s string) (proxyTrust, error) {
 			continue
 		}
 		if p, err := netip.ParsePrefix(part); err == nil {
+			if p.Bits() == 0 {
+				return proxyTrust{}, fmt.Errorf("TRUST_PROXY invalido: %q confia en todo el mundo; usa siempre si eso es lo que quieres", part)
+			}
 			t.nets = append(t.nets, p.Masked())
 			continue
 		}
@@ -207,13 +342,11 @@ func parseProxyTrust(s string) (proxyTrust, error) {
 	return t, nil
 }
 
-func isLocalOrPrivate(a netip.Addr) bool {
-	a = a.Unmap()
-	if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() {
-		return true
-	}
-	// CGNAT 100.64.0.0/10: tuneles y redes de contenedores.
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10).Contains(a)
+// isLoopbackProxy: en modo auto solo el loopback es proxy confiable.
+// Antes se confiaba en toda red privada y cualquier equipo de la LAN
+// podia suplantar su IP (y anular el rate limit) con una cabecera.
+func isLoopbackProxy(a netip.Addr) bool {
+	return a.Unmap().IsLoopback()
 }
 
 func (t proxyTrust) trusted(a netip.Addr) bool {
@@ -230,8 +363,8 @@ func (t proxyTrust) trusted(a netip.Addr) bool {
 			}
 		}
 		return false
-	default: // auto
-		return isLocalOrPrivate(a)
+	default: // auto: solo loopback
+		return isLoopbackProxy(a)
 	}
 }
 

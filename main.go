@@ -216,6 +216,10 @@ type app struct {
 	procs   *procManager
 	metrics *metricsSampler
 	modules *moduleManager
+	// Tasa de registro/CIMD OAuth (oauth.go) y descargas CIMD en vuelo.
+	oauthMu      sync.Mutex
+	oauthHits    map[string][]time.Time
+	cimdInflight int
 	// permKey: solo clave vieja (contrasena) en memoria para migrar
 	// permanentes antiguos. serverKey: clave persistida en datos.
 	secretsMu sync.Mutex
@@ -306,6 +310,11 @@ func runCtx(ctx context.Context, args []string) error {
 	srv := &http.Server{
 		Handler:           a.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second, // keep-alive ocioso, no SSE
+		MaxHeaderBytes:    64 << 10,
+		// Sin ReadTimeout/WriteTimeout globales: matarian el SSE de la
+		// terminal, el speedtest y las descargas largas. Los plazos por
+		// ruta van en hostGuard (deadlines de lectura/escritura).
 	}
 	go func() {
 		<-ctx.Done()
@@ -319,6 +328,7 @@ func runCtx(ctx context.Context, args []string) error {
 			a.cleanupExpiredLinks()
 			a.purgeExpiredSecrets()
 			a.procs.cleanupDone()
+			a.cleanupOAuthClients()
 		}
 	}()
 	log.Printf("ThowiShell %s en http://0.0.0.0:%d (datos en %s, shell %s)", displayVersion(), cfg.Port, cfg.DataDir, resolveShell(cfg.Shell).Path)
@@ -444,8 +454,56 @@ func asset(body []byte, ctype string) http.HandlerFunc {
 	}
 }
 
+type cspNonceKey struct{}
+
+// cspNonce: nonce por peticion para los dos scripts inline (tema y
+// JSON-LD); el resto del JS es externo y del mismo origen.
+func cspNonce(r *http.Request) string {
+	if v, ok := r.Context().Value(cspNonceKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// longLived: rutas donde un deadline corto romperia el uso legitimo
+// (SSE terminal/speedtest, subidas y descargas de hasta 2 GiB, MCP con
+// herramientas largas, modulos). Esas llevan sus propios limites.
+func longLived(path string) bool {
+	switch {
+	case path == "/mcp",
+		strings.HasPrefix(path, "/speedtest/"),
+		strings.HasPrefix(path, "/upload/"),
+		strings.HasPrefix(path, "/download/"),
+		strings.HasPrefix(path, "/modules/"),
+		strings.HasSuffix(path, "/flujo"): // SSE de terminal
+		return true
+	}
+	return false
+}
+
+// bodyLimit: tope de cuerpo por ruta (0 = sin tope aqui, la ruta pone
+// el suyo en streaming: subida 2 GiB y speedtest upload).
+func bodyLimit(path string) int64 {
+	switch {
+	case strings.HasPrefix(path, "/upload/"), path == "/speedtest/upload":
+		return 0
+	case path == "/login", path == "/oauth/token", path == "/oauth/authorize":
+		return 16 << 10
+	case path == "/oauth/register":
+		return 64 << 10
+	case path == "/mcp", strings.HasPrefix(path, "/modules/"):
+		return 8 << 20
+	case strings.HasPrefix(path, "/terminal/"):
+		return 4 << 20 // pegado grande en la terminal
+	default:
+		return 1 << 20
+	}
+}
+
 // hostGuard: con APP_URL definida el Host debe coincidir; sin ella no
-// se valida nada (proxy o dominio no fijo).
+// se valida el Host (proxy o dominio no fijo). Ademas pone cabeceras
+// de seguridad (CSP con nonce, anti-clickjacking, HSTS solo https),
+// limites de cuerpo y plazos de lectura/escritura por ruta.
 func (a *app) hostGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.cfg.AppURL != "" {
@@ -455,8 +513,34 @@ func (a *app) hostGuard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		nonce := randToken(16)
+		r = r.WithContext(context.WithValue(r.Context(), cspNonceKey{}, nonce))
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		// Sin form-action: el POST de autorizacion OAuth redirige al
+		// cliente (otro origen) y Chrome lo bloquearia. style-src-attr
+		// unsafe-inline por los style= del panel y de xterm.
+		h.Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'nonce-"+nonce+"'; "+
+				"style-src 'self'; style-src-attr 'unsafe-inline'; "+
+				"img-src 'self' data:; font-src 'self' data:; "+
+				"connect-src 'self'; media-src 'self'; manifest-src 'self'; "+
+				"object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		if strings.HasPrefix(a.origin(r), "https://") {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		if r.Body != nil {
+			if max := bodyLimit(r.URL.Path); max > 0 {
+				r.Body = http.MaxBytesReader(w, r.Body, max)
+			}
+		}
+		if !longLived(r.URL.Path) {
+			rc := http.NewResponseController(w)
+			_ = rc.SetReadDeadline(time.Now().Add(60 * time.Second))
+			_ = rc.SetWriteDeadline(time.Now().Add(120 * time.Second))
+		}
 		next.ServeHTTP(w, r)
 	})
 }

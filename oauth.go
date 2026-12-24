@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -65,22 +69,117 @@ func validRedirectURI(raw string) bool {
 	return u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1")
 }
 
+// Limites del registro dinamico y de CIMD: sin ellos, un anonimo
+// llena oauth_clients hasta agotar el disco.
+const (
+	oauthRegisterPerIP   = 20                 // registros/hora por IP
+	oauthRegisterGlobal  = 100                // registros/hora en total
+	oauthCIMDPerIP       = 10                 // descargas CIMD/min por IP
+	oauthCIMDGlobal      = 60                 // descargas CIMD/min en total
+	oauthMaxUnauthorized = 500                // clientes sin autorizar a la vez
+	oauthClientTTL       = 7 * 24 * time.Hour // sin autorizar, caduca
+	oauthMaxRedirectURIs = 10
+	oauthMaxNameLen      = 200
+	oauthMaxURILen       = 2048
+)
+
+// oauthRateAllow: ventana deslizante en memoria por clave (kind+IP y
+// kind+global). Al reiniciar se olvida, pero la cota de clientes sin
+// autorizar y su caducidad acotan la BD igual.
+func (a *app) oauthRateAllow(kind, ip string, perIP, global int, window time.Duration) bool {
+	now := time.Now()
+	a.oauthMu.Lock()
+	defer a.oauthMu.Unlock()
+	if a.oauthHits == nil {
+		a.oauthHits = map[string][]time.Time{}
+	}
+	allow := true
+	for _, kc := range []struct {
+		key   string
+		limit int
+	}{{kind + ":" + ip, perIP}, {kind + ":global", global}} {
+		hits := a.oauthHits[kc.key][:0]
+		for _, t := range a.oauthHits[kc.key] {
+			if now.Sub(t) < window {
+				hits = append(hits, t)
+			}
+		}
+		if len(hits) >= kc.limit {
+			allow = false
+		}
+		a.oauthHits[kc.key] = hits
+	}
+	if !allow {
+		return false
+	}
+	a.oauthHits[kind+":"+ip] = append(a.oauthHits[kind+":"+ip], now)
+	a.oauthHits[kind+":global"] = append(a.oauthHits[kind+":global"], now)
+	// Poda ocasional de claves viejas para que el mapa no crezca.
+	if len(a.oauthHits) > 4096 {
+		for k, hits := range a.oauthHits {
+			if len(hits) == 0 || now.Sub(hits[len(hits)-1]) >= window {
+				delete(a.oauthHits, k)
+			}
+		}
+	}
+	return true
+}
+
+// cleanupOAuthClients borra clientes nunca autorizados ya caducados
+// (registro dinamico o CIMD) y codigos/tokens vencidos. Los
+// autorizados no caducan nunca por esta via.
+func (a *app) cleanupOAuthClients() {
+	now := time.Now().Unix()
+	_, _ = a.store.db.Exec(`DELETE FROM oauth_clients WHERE authorized=0 AND created<?`,
+		now-int64(oauthClientTTL.Seconds()))
+	_, _ = a.store.db.Exec(`DELETE FROM oauth_codes WHERE expires<?`, now)
+	_, _ = a.store.db.Exec(`DELETE FROM oauth_tokens WHERE expires<?`, now)
+}
+
+// oauthQuotaOK: hueco para un cliente nuevo sin autorizar.
+func (a *app) oauthQuotaOK() bool {
+	a.cleanupOAuthClients()
+	var n int
+	if err := a.store.db.QueryRow(
+		`SELECT COUNT(*) FROM oauth_clients WHERE authorized=0`).Scan(&n); err != nil {
+		return false
+	}
+	return n < oauthMaxUnauthorized
+}
+
+func validClientMetadata(name string, uris []string) bool {
+	if len(name) > oauthMaxNameLen || len(uris) == 0 || len(uris) > oauthMaxRedirectURIs {
+		return false
+	}
+	for _, uri := range uris {
+		if len(uri) > oauthMaxURILen || !validRedirectURI(uri) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *app) oauthRegister(w http.ResponseWriter, r *http.Request) {
+	if !a.oauthRateAllow("register", a.limit.clientIP(r),
+		oauthRegisterPerIP, oauthRegisterGlobal, time.Hour) {
+		w.Header().Set("Retry-After", "3600")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+		return
+	}
 	var req struct {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || len(req.RedirectURIs) == 0 {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil ||
+		!validClientMetadata(req.ClientName, req.RedirectURIs) {
 		log.Printf("oauth register rechazado: metadata invalida")
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_client_metadata"})
 		return
 	}
-	for _, uri := range req.RedirectURIs {
-		if !validRedirectURI(uri) {
-			log.Printf("oauth register rechazado: redirect_uri %q", uri)
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_redirect_uri"})
-			return
-		}
+	if !a.oauthQuotaOK() {
+		w.Header().Set("Retry-After", "3600")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+		return
 	}
 	id := "tsc_" + randToken(24)
 	uris, _ := json.Marshal(req.RedirectURIs)
@@ -121,33 +220,145 @@ func (a *app) loadClient(id string) (oauthClient, bool) {
 	return c, true
 }
 
-// loadCIMD resuelve un client_id que es una URL https de documento de
-// metadata (Client ID Metadata Document, MCP 2025-11-25): lo descarga,
-// comprueba que declara ese mismo client_id y cachea el cliente.
-func (a *app) loadCIMD(id string) (oauthClient, bool) {
-	u, err := url.Parse(id)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return oauthClient{}, false
+// isPublicIP: solo IPs globales de verdad. Fuera loopback, privadas,
+// CGNAT, link-local, multicast, documentacion y reservadas: un CIMD
+// no debe poder apuntar a servicios internos (SSRF).
+func isPublicIP(a netip.Addr) bool {
+	a = a.Unmap()
+	if !a.IsValid() || a.IsLoopback() || a.IsPrivate() ||
+		a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() ||
+		a.IsMulticast() || a.IsUnspecified() {
+		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	for _, p := range []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24",
+		"198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+		"240.0.0.0/4", "64:ff9b::/96", "100::/64", "2001:db8::/32",
+		"fc00::/7", "fe80::/10",
+	} {
+		if netip.MustParsePrefix(p).Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// cimdDial resuelve el host una vez, exige que TODAS sus IPs sean
+// publicas y marca la IP directamente (anti DNS-rebinding: no hay
+// segunda resolucion entre comprobar y conectar). El TLS sigue
+// validando contra el nombre original via ServerName del transporte.
+func cimdDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	var ips []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		for _, ia := range addrs {
+			if ip, ok := netip.AddrFromSlice(ia.IP); ok {
+				ips = append(ips, ip)
+			}
+		}
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("cimd: %s no resuelve", host)
+	}
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return nil, fmt.Errorf("cimd: %s resuelve a IP no publica", host)
+		}
+	}
+	d := net.Dialer{Timeout: 3 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := d.DialContext(ctx, network,
+			net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+// fetchCIMD descarga el documento sin seguir redirects (un 3xx a red
+// interna era el SSRF), con IP fijada y limites de tiempo y tamano.
+func fetchCIMD(ctx context.Context, id string) ([]byte, error) {
+	u, err := url.Parse(id)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return nil, fmt.Errorf("cimd: URL no valida")
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return nil, fmt.Errorf("cimd: puerto no permitido")
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !isPublicIP(ip) {
+		return nil, fmt.Errorf("cimd: IP no publica")
+	}
+	tr := &http.Transport{
+		DialContext:           cimdDial,
+		TLSClientConfig:       &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:   3 * time.Second,
+		ResponseHeaderTimeout: 4 * time.Second,
+		DisableKeepAlives:     true,
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // sin redirects
+		},
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, id, nil)
 	if err != nil {
-		return oauthClient{}, false
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		log.Printf("oauth cimd: descarga fallo %q: %v", id, err)
-		return oauthClient{}, false
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		log.Printf("oauth cimd: %q respondio %d", id, resp.StatusCode)
+		return nil, fmt.Errorf("cimd: respondio %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+}
+
+// loadCIMD resuelve un client_id que es una URL https de documento de
+// metadata (Client ID Metadata Document, MCP 2025-11-25): lo descarga
+// con fetchCIMD (anti-SSRF), comprueba que declara ese mismo
+// client_id y cachea el cliente. Solo se llama con sesion iniciada
+// (oauthAuthorizePage pide login antes) y con tasa por IP/global.
+func (a *app) loadCIMD(r *http.Request, id string) (oauthClient, bool) {
+	if !a.oauthRateAllow("cimd", a.limit.clientIP(r),
+		oauthCIMDPerIP, oauthCIMDGlobal, time.Minute) {
+		log.Printf("oauth cimd: tasa superada para %q", id)
 		return oauthClient{}, false
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	// Semaforo de descargas en vuelo (no bloquear: rechazar).
+	a.oauthMu.Lock()
+	if a.cimdInflight >= 4 {
+		a.oauthMu.Unlock()
+		return oauthClient{}, false
+	}
+	a.cimdInflight++
+	a.oauthMu.Unlock()
+	defer func() {
+		a.oauthMu.Lock()
+		a.cimdInflight--
+		a.oauthMu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	body, err := fetchCIMD(ctx, id)
 	if err != nil {
+		log.Printf("oauth cimd: descarga fallo %q: %v", id, err)
 		return oauthClient{}, false
 	}
 	var doc struct {
@@ -155,14 +366,13 @@ func (a *app) loadCIMD(id string) (oauthClient, bool) {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
 	}
-	if json.Unmarshal(body, &doc) != nil || doc.ClientID != id || len(doc.RedirectURIs) == 0 {
+	if json.Unmarshal(body, &doc) != nil || doc.ClientID != id ||
+		!validClientMetadata(doc.ClientName, doc.RedirectURIs) {
 		log.Printf("oauth cimd: documento invalido en %q", id)
 		return oauthClient{}, false
 	}
-	for _, uri := range doc.RedirectURIs {
-		if !validRedirectURI(uri) {
-			return oauthClient{}, false
-		}
+	if _, known := a.loadClient(id); !known && !a.oauthQuotaOK() {
+		return oauthClient{}, false
 	}
 	uris, _ := json.Marshal(doc.RedirectURIs)
 	// Upsert sin pisar conn_name/authorized/created de una conexion ya
@@ -183,7 +393,7 @@ func (a *app) validateAuthorize(r *http.Request) (oauthClient, string) {
 	}
 	client, ok := a.loadClient(q.Get("client_id"))
 	if !ok {
-		client, ok = a.loadCIMD(q.Get("client_id"))
+		client, ok = a.loadCIMD(r, q.Get("client_id"))
 	}
 	if !ok {
 		return client, "cliente no registrado"
@@ -208,13 +418,15 @@ func (a *app) validateAuthorize(r *http.Request) (oauthClient, string) {
 }
 
 func (a *app) oauthAuthorizePage(w http.ResponseWriter, r *http.Request) {
+	// Login primero: validar puede descargar un CIMD y eso no se hace
+	// para anonimos. Tras entrar, el next vuelve aqui y sigue igual.
+	if !a.loggedIn(r) {
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+		return
+	}
 	client, errMsg := a.validateAuthorize(r)
 	if errMsg != "" {
 		http.Error(w, errMsg, http.StatusBadRequest)
-		return
-	}
-	if !a.loggedIn(r) {
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		return
 	}
 	a.renderAuthorize(w, r, client, r.URL.Query(), "", http.StatusOK)
@@ -265,6 +477,11 @@ func (a *app) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no autorizado", http.StatusUnauthorized)
 		return
 	}
+	if !a.validOrigin(r) {
+		http.Error(w, "origen no valido", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil || !a.validCSRF(r) {
 		http.Error(w, "csrf no valido", http.StatusForbidden)
 		return
@@ -330,6 +547,7 @@ func (a *app) issueTokens(w http.ResponseWriter, clientID string) {
 }
 
 func (a *app) oauthToken(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := r.ParseForm(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return

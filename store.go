@@ -152,17 +152,58 @@ func (s *store) appKey() ([]byte, error) {
 	return []byte(v), nil
 }
 
+// Semaforo global de Argon2: cada verificacion cuesta ~19 MiB y CPU;
+// sin tope, una rafaga de logins en paralelo agota RAM/CPU sin auth.
+// Maximo 3 a la vez (~57 MiB); el resto espera un poco o se rechaza.
+var argonSem = make(chan struct{}, 3)
+
+// acquireArgon espera hasta maxWait por un hueco. Sin hueco devuelve
+// ok=false: el llamador responde 429 sin contar fallo.
+func acquireArgon(maxWait time.Duration) (release func(), ok bool) {
+	if maxWait <= 0 {
+		select {
+		case argonSem <- struct{}{}:
+			return func() { <-argonSem }, true
+		default:
+			return nil, false
+		}
+	}
+	t := time.NewTimer(maxWait)
+	defer t.Stop()
+	select {
+	case argonSem <- struct{}{}:
+		return func() { <-argonSem }, true
+	case <-t.C:
+		return nil, false
+	}
+}
+
+// argonIDKey corre Argon2 bajo el semaforo, esperando lo que haga
+// falta (hash al crear/cambiar contrasena: no es superficie anonima).
+func argonIDKey(pass, salt []byte, t, m uint32, par uint8, keyLen uint32) []byte {
+	argonSem <- struct{}{}
+	defer func() { <-argonSem }()
+	return argon2.IDKey(pass, salt, t, m, par, keyLen)
+}
+
 // Argon2id con parametros OWASP (m=19 MiB, t=2, p=1), formato PHC simple.
 func hashPassword(pass string) string {
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt)
-	key := argon2.IDKey([]byte(pass), salt, 2, 19*1024, 1, 32)
+	key := argonIDKey([]byte(pass), salt, 2, 19*1024, 1, 32)
 	return fmt.Sprintf("$argon2id$v=19$m=19456,t=2,p=1$%s$%s",
 		base64.RawStdEncoding.EncodeToString(salt),
 		base64.RawStdEncoding.EncodeToString(key))
 }
 
 func verifyPassword(pass, encoded string) bool {
+	argonSem <- struct{}{}
+	defer func() { <-argonSem }()
+	return verifyPasswordLocked(pass, encoded)
+}
+
+// verifyPasswordLocked: el llamador ya tiene hueco del semaforo.
+func verifyPasswordLocked(pass, encoded string) bool {
 	parts := splitDollar(encoded)
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
@@ -220,18 +261,25 @@ func (s *store) hasAdmin() bool {
 	return n > 0
 }
 
-func (s *store) checkLogin(user, pass string) (int64, bool) {
-	var id int64
+// checkLogin verifica credenciales bajo el semaforo de Argon2.
+// busy=true: no hubo hueco en 3 s y NO se verifico nada (responder
+// 429 sin contar fallo). El hash falso iguala el tiempo si el
+// usuario no existe.
+func (s *store) checkLogin(user, pass string) (id int64, ok bool, busy bool) {
+	release, got := acquireArgon(3 * time.Second)
+	if !got {
+		return 0, false, true
+	}
+	defer release()
 	var hash string
 	if err := s.db.QueryRow(`SELECT id,pass_hash FROM users WHERE username=?`, user).Scan(&id, &hash); err != nil {
-		// Verifica contra un hash falso para no filtrar si el usuario existe.
-		verifyPassword(pass, dummyHash)
-		return 0, false
+		verifyPasswordLocked(pass, dummyHash)
+		return 0, false, false
 	}
-	if !verifyPassword(pass, hash) {
-		return 0, false
+	if !verifyPasswordLocked(pass, hash) {
+		return 0, false, false
 	}
-	return id, true
+	return id, true, false
 }
 
 var dummyHash = hashPassword("thowishell-dummy")

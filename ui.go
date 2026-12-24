@@ -86,7 +86,11 @@ var pageDescriptions = map[string]string{
 // jsonLD describe el proyecto como SoftwareApplication en el login,
 // sin exponer ningun dato de la instancia.
 func (a *app) jsonLD(r *http.Request) string {
-	return `<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication",` +
+	nonce := ""
+	if n := cspNonce(r); n != "" {
+		nonce = ` nonce="` + n + `"`
+	}
+	return `<script type="application/ld+json"` + nonce + `>{"@context":"https://schema.org","@type":"SoftwareApplication",` +
 		`"name":"ThowiShell","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, Windows",` +
 		`"description":"` + siteDescription + `","url":"` + a.origin(r) + `/login",` +
 		`"image":"` + a.origin(r) + assetURL("logo-512.webp") + `",` +

@@ -239,6 +239,9 @@ func (a *app) uploadSubmit(w http.ResponseWriter, r *http.Request) {
 		a.linkPage(w, r, http.StatusGone, "Subida", `<h2>`+iconUpload+` Enlace no valido</h2><p class="muted">Este enlace expiro o ya se uso. Pide uno nuevo.</p>`)
 		return
 	}
+	// Tope total del multipart: archivo (2 GiB) mas holgura de
+	// cabeceras; sin el, partes extra llenan disco antes del archivo.
+	r.Body = http.MaxBytesReader(w, r.Body, uploadMaxBytes+(1<<20))
 	size, err := a.receiveUpload(r, row.Path)
 	if err != nil {
 		a.linkPage(w, r, http.StatusBadRequest, "Subida", `<h2>`+iconUpload+` Error</h2><div class="err">`+html.EscapeString(err.Error())+`</div>`)

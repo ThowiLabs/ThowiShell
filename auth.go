@@ -82,7 +82,7 @@ func (a *app) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			next := r.URL.RequestURI()
-			http.Redirect(w, r, "/login?next="+next, http.StatusSeeOther)
+			http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -108,17 +108,40 @@ func (a *app) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
+	// Login CSRF: un formulario de otro sitio manda Origin ajeno.
+	if !a.validOrigin(r) {
+		http.Error(w, "origen no valido", http.StatusForbidden)
+		return
+	}
+	// Nada de multipart aqui: FormValue lo volcaria a disco temporal
+	// sin limite. Cuerpo pequeno y solo urlencoded.
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
+		http.Error(w, "formato no valido", http.StatusBadRequest)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "formato no valido", http.StatusBadRequest)
+		return
+	}
 	user := r.FormValue("user")
 	pass := r.FormValue("pass")
 	next := safeNext(r.FormValue("next"))
 	ip := a.limit.clientIP(r)
-	if retry, blocked := a.limit.retryAfter(ip, user); blocked {
+	// Reservar antes de verificar: la concurrencia cuenta contra el
+	// tope y una rafaga no se cuela antes de registrar fallos.
+	if retry, blocked := a.limit.reserve(ip, user); blocked {
 		a.loginBlocked(w, r, next, retry)
 		return
 	}
-	id, ok := a.store.checkLogin(user, pass)
+	id, ok, busy := a.store.checkLogin(user, pass)
+	if busy {
+		a.limit.release(ip, user)
+		a.loginBlocked(w, r, next, 5*time.Second)
+		return
+	}
 	if !ok {
-		if d := a.limit.recordFail(ip, user); d > 0 {
+		if d := a.limit.finishFail(ip, user); d > 0 {
 			log.Printf("login bloqueado ip=%s usuario=%q duracion=%s", ip, user, d)
 			a.loginBlocked(w, r, next, d)
 			return
@@ -127,7 +150,7 @@ func (a *app) login(w http.ResponseWriter, r *http.Request) {
 		a.renderLogin(w, r, next, "Usuario o contrasena incorrectos.")
 		return
 	}
-	a.limit.recordSuccess(ip, user)
+	a.limit.finishSuccess(ip, user)
 	a.unlockSecrets(pass) // migra permanentes viejos una ultima vez
 	tok, err := a.store.createSession(id)
 	if err != nil {
@@ -163,9 +186,17 @@ func (a *app) logout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
-// safeNext solo permite rutas locales.
+// safeNext solo permite rutas locales. Rechaza //host y /\\host (el
+// navegador trata la barra invertida como barra: open redirect), y
+// cualquier control o espacio que pueda disfrazar el destino.
 func safeNext(next string) string {
-	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+	if next == "" || next[0] != '/' || strings.ContainsAny(next, "\\ \t\r\n") {
+		return "/"
+	}
+	if len(next) > 1 && next[1] == '/' {
+		return "/"
+	}
+	if u, err := url.Parse(next); err != nil || u.Scheme != "" || u.Host != "" {
 		return "/"
 	}
 	return next

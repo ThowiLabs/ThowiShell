@@ -75,24 +75,30 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 	nueva := r.FormValue("new")
 	repeat := r.FormValue("repeat")
 	ip := a.limit.clientIP(r)
-	if retry, blocked := a.limit.retryAfter(ip, user); blocked {
+	fail := func(status int, msg string) {
+		w.WriteHeader(status)
+		a.renderAccount(w, r, msg, false)
+	}
+	// Misma reserva que el login: concurrencia y cuenta cuentan.
+	if retry, blocked := a.limit.reserve(ip, user); blocked {
 		secs := int(retry.Seconds()) + 1
 		w.Header().Set("Retry-After", fmt.Sprint(secs))
 		w.WriteHeader(http.StatusTooManyRequests)
 		a.renderAccount(w, r, "Demasiados intentos. Espera e intentalo de nuevo.", false)
 		return
 	}
-	fail := func(status int, msg string) {
-		w.WriteHeader(status)
-		a.renderAccount(w, r, msg, false)
-	}
-	if _, ok := a.store.checkLogin(user, current); !ok {
-		if d := a.limit.recordFail(ip, user); d > 0 {
+	if _, ok, busy := a.store.checkLogin(user, current); busy {
+		a.limit.release(ip, user)
+		fail(http.StatusTooManyRequests, "Demasiados intentos. Espera e intentalo de nuevo.")
+		return
+	} else if !ok {
+		if d := a.limit.finishFail(ip, user); d > 0 {
 			log.Printf("cambio de contrasena bloqueado ip=%s usuario=%q duracion=%s", ip, user, d)
 		}
 		fail(http.StatusUnauthorized, "La contrasena actual no es correcta.")
 		return
 	}
+	a.limit.finishSuccess(ip, user)
 	if utf8.RuneCountInString(nueva) < 8 {
 		fail(http.StatusBadRequest, "La nueva contrasena debe tener al menos 8 caracteres.")
 		return
@@ -181,7 +187,6 @@ func (a *app) changePassword(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "Error interno al aplicar el cambio.")
 		return
 	}
-	a.limit.recordSuccess(ip, user)
 	a.secretsMu.Lock()
 	a.permKey = nil // ya no hace falta clave de contrasena
 	a.secretsMu.Unlock()

@@ -211,17 +211,32 @@ Tras un proxy inverso con TLS, define `APP_URL=https://tu-dominio` si el
 dominio es fijo; si no, déjala sin definir.
 
 `TRUST_PROXY` controla de quién se aceptan las cabeceras de proxy
-(`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP`) para
-saber la IP real del cliente en el rate limit del login:
+(`X-Forwarded-For`, `X-Real-IP`, `Forwarded`, `CF-Connecting-IP` y
+`X-Forwarded-Proto`) para saber la IP real del cliente en el rate
+limit del login. Las cabeceras solo se leen si la conexión directa
+viene de un proxy confiable; en cualquier otro caso manda la IP de la
+conexión, digan lo que digan las cabeceras:
 
-- `auto` (defecto): solo si la conexión viene de loopback o red privada
-  (túnel Gradio, Caddy/nginx en la misma máquina o LAN, contenedor). Una
-  conexión directa desde una IP pública no puede falsificar su IP.
+- `auto` (defecto): solo loopback (`127.0.0.0/8` y `::1`). Es el caso
+  de cloudflared, Caddy, nginx o un túnel en la misma máquina: el
+  proxy conecta desde loopback y la IP real viaja en la cabecera que
+  él garantiza (`CF-Connecting-IP` tras Cloudflare, `X-Forwarded-For`
+  tras Caddy/nginx), así que el rate limit ve la IP real. Un equipo
+  de la LAN o de internet conecta con su IP verdadera y no puede
+  suplantar otra con cabeceras.
+- Lista de IP/CIDR separados por comas: solo esos proxies exactos,
+  para cuando el proxy no está en loopback (otro contenedor u otra
+  máquina de la LAN). Pon el CIDR más estrecho posible, idealmente el
+  proxy solo: `TRUST_PROXY=172.17.0.1` o `TRUST_PROXY=192.168.1.10/32`.
+  Una red ancha deja suplantar su IP a cualquiera dentro de ella.
 - `siempre`: confiar siempre; solo si el puerto no es alcanzable sin
-  pasar por el proxy.
+  pasar por el proxy. Si lo es, cualquiera falsifica su IP.
 - `nunca`: ignorar cabeceras y usar siempre la IP de la conexión.
-- Lista de IP/CIDR separados por comas (`TRUST_PROXY=203.0.113.0/24`):
-  solo esos proxies son confiables.
+
+El proxy confiable debe sobrescribir o borrar esas cabeceras en lo
+que reenvía (cloudflared lo hace con `CF-Connecting-IP`; en
+Caddy/nginx revisa que no dejen pasar las que mande el cliente), o el
+cliente podrá inyectarlas a través del proxy.
 
 También se puede pasar como argumento: `-trust-proxy auto`.
 
@@ -643,12 +658,25 @@ puede y cómo: `ya_elevado`, `puede_elevar`, `metodo`,
 ## Seguridad
 
 - Login con Argon2id y rate limit persistente en SQLite (sobrevive a
-  reinicios): 5 fallos en 15 min por IP+usuario o 20 por IP bloquean
-  con backoff progresivo de 1, 5, 15 y hasta 60 minutos, respuesta
-  429 con `Retry-After`; un login correcto limpia los contadores. La
-  IP real se detecta según `TRUST_PROXY` (ver arriba), sin confiar en
-  cabeceras falsificables desde internet. Cookie HttpOnly/SameSite y
-  CSRF en panel y terminal. Cerrar sesión pide confirmación Material.
+  reinicios): 5 fallos en 15 min por IP+usuario, 20 por IP o 30 por
+  cuenta (venga de la IP que venga) bloquean con backoff progresivo
+  de 1, 5, 15 y hasta 60 minutos, respuesta 429 con `Retry-After`; un
+  login correcto limpia los contadores. El intento se reserva antes
+  de verificar, así una ráfaga en paralelo no se cuela, y Argon2
+  corre con semáforo (máximo 3 a la vez). La IP real se detecta según
+  `TRUST_PROXY` (ver arriba), sin confiar en cabeceras falsificables
+  desde la LAN ni desde internet. Cookie HttpOnly/SameSite y CSRF en
+  panel y terminal. Cerrar sesión pide confirmación Material.
+- Registro dinámico OAuth y documentos CIMD con tasa por IP y global,
+  cota de clientes sin autorizar y caducidad a los 7 días si nunca se
+  autorizan. El CIMD solo se descarga con sesión iniciada, sin seguir
+  redirects y solo a IPs públicas (anti-SSRF).
+- Cabeceras de seguridad en todo: CSP con nonce por petición,
+  `frame-ancestors 'none'`/`X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy: no-referrer` y HSTS cuando el origen es https.
+  Cuerpos con límite por ruta y plazos de lectura/escritura salvo en
+  las rutas largas legítimas (SSE de terminal, speedtest, subidas y
+  descargas, MCP), que llevan los suyos.
   La contraseña se cambia desde **Cuenta** en el panel (botón + modal
   con la actual, la nueva y su repetición, mínimo 8 caracteres, y
   confirmación Material antes de aplicar; los intentos fallidos

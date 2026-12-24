@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -294,6 +295,99 @@ func TestExpiracionSesiones(t *testing.T) {
 // recibir el hola, porque el replay llega despues y el manejador de
 // data lo descartaria como duplicado. Y las pestanas no deben vivir
 // en sessionStorage (fantasmas al recargar): manda el servidor.
+// El replay historico no debe reenviar consultas a la terminal:
+// xterm las responderia otra vez y la respuesta entraria como
+// tecleo (el "]11;rgb:..." en el input al recargar con un CLI
+// agentico). Colores, titulo, modos y texto se conservan.
+func TestReplaySinConsultas(t *testing.T) {
+	casos := []struct{ nombre, in, want string }{
+		{"osc11 bel", "a\x1b]11;?\x07b", "ab"},
+		{"osc11 st", "a\x1b]11;?\x1b\\b", "ab"},
+		{"osc10", "\x1b]10;?\x07x", "x"},
+		{"osc4 paleta", "\x1b]4;1;?\x07x", "x"},
+		{"osc52", "\x1b]52;c;?\x07x", "x"},
+		{"osc11 fijar color", "\x1b]11;rgb:14/12/18\x07x", "\x1b]11;rgb:14/12/18\x07x"},
+		{"osc titulo", "\x1b]0;hola\x07x", "\x1b]0;hola\x07x"},
+		{"osc hipervinculo", "\x1b]8;;https://e.example/?a=b\x1b\\x\x1b]8;;\x1b\\", "\x1b]8;;https://e.example/?a=b\x1b\\x\x1b]8;;\x1b\\"},
+		{"da1", "\x1b[cx", "x"},
+		{"da2", "\x1b[>cx", "x"},
+		{"dsr cursor", "\x1b[6nx", "x"},
+		{"color scheme", "\x1b[?996nx", "x"},
+		{"decrqm", "\x1b[?2026$px", "x"},
+		{"kitty query", "\x1b[?ux", "x"},
+		{"kitty push", "\x1b[>1ux", "\x1b[>1ux"},
+		{"xtversion", "\x1b[>qx", "x"},
+		{"xtwinops reporte", "\x1b[18tx", "x"},
+		{"xtwinops titulo pila", "\x1b[22;0tx", "\x1b[22;0tx"},
+		{"decrqss", "\x1bP$q\"px\x1b\\y", "y"},
+		{"xtgettcap", "\x1bP+q544e\x1b\\y", "y"},
+		{"sixel", "\x1bPq#0;2;0;0;0\x1b\\y", "\x1bPq#0;2;0;0;0\x1b\\y"},
+		{"apc graphics query", "\x1b_Ga=q,i=1\x1b\\y", "y"},
+		{"apc graphics imagen", "\x1b_Ga=T,i=1;AAAA\x1b\\y", "\x1b_Ga=T,i=1;AAAA\x1b\\y"},
+		{"apc imagen con a=q en base64", "\x1b_Ga=T,i=1;xxa=qyy\x1b\\y", "\x1b_Ga=T,i=1;xxa=qyy\x1b\\y"},
+		{"decid", "\x1bZx", "x"},
+		{"enq", "a\x05b", "ab"},
+		{"alt screen y paste", "\x1b[?1049h\x1b[?2004hx", "\x1b[?1049h\x1b[?2004hx"},
+		{"color sgr", "\x1b[38;2;1;2;3mx", "\x1b[38;2;1;2;3mx"},
+		{"cursor estilo", "\x1b[5 qx", "\x1b[5 qx"},
+		{"charset", "\x1b(Bx", "\x1b(Bx"},
+		{"osc incompleta al final", "a\x1b]11;?", "a\x1b]11;?"},
+		{"csi incompleta al final", "a\x1b[?2026$", "a\x1b[?2026$"},
+		{"texto utf8", "hola \xc3\xb1 \xe2\x94\x80", "hola \xc3\xb1 \xe2\x94\x80"},
+		{"sin escapes", "hola", "hola"},
+	}
+	for _, c := range casos {
+		if got := string(sinConsultasReplay([]byte(c.in))); got != c.want {
+			t.Errorf("%s: %q, quiero %q", c.nombre, got, c.want)
+		}
+	}
+}
+
+// Repro del bug: un programa emite OSC 11 y DA; al recargar (flujo
+// sin desde, replay historico) esas consultas no deben volver, o
+// xterm responde y la respuesta se teclea en el programa.
+func TestReplayHistoricoNoReenviaConsultas(t *testing.T) {
+	m, _, _ := termTestManager(t)
+	s, err := m.create("", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.killSession(s)
+	if rec := sendInput(t, m, s.id, 1,
+		"printf '\\033]11;?\\007\\033[cMARCA-OSC\\n'\n"); rec.Code != http.StatusOK {
+		t.Fatalf("entrada: %d", rec.Code)
+	}
+	waitBuffer(t, s, "MARCA-OSC")
+	s.mu.Lock()
+	enBuffer := string(s.buffer)
+	s.mu.Unlock()
+	if !strings.Contains(enBuffer, "\x1b]11;?\x07") {
+		t.Fatalf("el programa no emitio la consulta OSC 11: %q", enBuffer)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // el replay se manda igual; luego el flujo se cierra
+	req := httptest.NewRequest("GET", "/terminal/sesiones/"+s.id+"/flujo", nil)
+	req = req.WithContext(ctx)
+	req.SetPathValue("id", s.id)
+	rec := httptest.NewRecorder()
+	m.stream(rec, req)
+	var replay []byte
+	for _, linea := range strings.Split(rec.Body.String(), "\n") {
+		if strings.HasPrefix(linea, "data: ") && len(linea) > 100 {
+			if b, err := base64.StdEncoding.DecodeString(linea[6:]); err == nil {
+				replay = append(replay, b...)
+			}
+		}
+	}
+	if !strings.Contains(string(replay), "MARCA-OSC") {
+		t.Fatalf("replay sin la salida del programa: %q", replay)
+	}
+	if strings.Contains(string(replay), "\x1b]11;?") ||
+		strings.Contains(string(replay), "\x1b[c") {
+		t.Fatalf("el replay historico reenvia consultas: %q", replay)
+	}
+}
+
 func TestTerminalJS(t *testing.T) {
 	if bytes.Contains(terminalJS, []byte("offset = h.total")) {
 		t.Fatal("terminal.js adelanta el offset a h.total y descarta el replay")

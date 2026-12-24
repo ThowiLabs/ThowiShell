@@ -45,6 +45,7 @@ package main
 // sesion expira y se limpia.
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
@@ -910,6 +911,17 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan termChunk, 128)
 	s.mu.Lock()
 	replay, start, total, truncado := s.replayLocked(desde)
+	if desde < 0 || truncado {
+		// Replay historico completo (recarga de la pagina): las
+		// consultas viejas ya fueron respondidas en su momento.
+		// Si se reenvian tal cual, xterm las responde otra vez y
+		// la respuesta entra como tecleo en el programa (p. ej.
+		// "]11;rgb:..." en el input de un CLI agentico). El replay
+		// incremental (solo lo que falta) no se toca: ahi la
+		// consulta es nueva para este cliente y puede estar
+		// esperando respuesta.
+		replay = sinConsultasReplay(replay)
+	}
 	estado := s.estado
 	if estado == termViva {
 		s.subs[ch] = struct{}{}
@@ -1003,6 +1015,188 @@ func (s *termSession) replayLocked(desde int64) (data []byte, start, total int64
 		return nil, desde, total, false
 	}
 	return append([]byte{}, s.buffer[desde-start:]...), desde, total, false
+}
+
+// sinConsultasReplay quita del replay historico las secuencias que
+// piden una respuesta a la terminal: OSC 10/11/4/52 con "?", DA
+// (CSI c, CSI > c), DSR (CSI n), DECRQM (CSI $ p), kitty keyboard
+// (CSI ? u), XTVERSION (CSI > q), reportes XTWINOPS (CSI 14 t y
+// afines), DECRQSS/XTGETTCAP (DCS $ q, DCS + q), graphics query
+// (APC a=q), DECID (ESC Z) y ENQ. Todo lo demas se conserva byte a
+// byte: colores y temas (OSC de fijar), titulo, hipervinculos,
+// modos (alt screen, bracketed paste, mouse), sixel y texto.
+// Una secuencia incompleta al final se deja tal cual: si el
+// programa la esta emitiendo ahora, su continuacion llega en vivo
+// y la respuesta es legitima.
+func sinConsultasReplay(data []byte) []byte {
+	if !bytes.ContainsAny(data, "\x1b\x05") {
+		return data
+	}
+	out := make([]byte, 0, len(data))
+	i := 0
+	for i < len(data) {
+		c := data[i]
+		if c == 0x05 { // ENQ: pide el answerback
+			i++
+			continue
+		}
+		if c != 0x1b || i+1 >= len(data) {
+			out = append(out, c)
+			i++
+			continue
+		}
+		switch data[i+1] {
+		case ']': // OSC, termina en BEL o ST
+			end, term := finCadenaTerm(data, i+2, true)
+			if end < 0 {
+				return append(out, data[i:]...)
+			}
+			if !esConsultaOSC(data[i+2 : end]) {
+				out = append(out, data[i:end+term]...)
+			}
+			i = end + term
+		case 'P', '_', 'X', '^': // DCS, APC, SOS, PM: terminan en ST
+			end, term := finCadenaTerm(data, i+2, false)
+			if end < 0 {
+				return append(out, data[i:]...)
+			}
+			payload := data[i+2 : end]
+			consulta := (data[i+1] == 'P' &&
+				(bytes.HasPrefix(payload, []byte("$q")) ||
+					bytes.HasPrefix(payload, []byte("+q")))) ||
+				(data[i+1] == '_' && esConsultaAPC(payload))
+			if !consulta {
+				out = append(out, data[i:end+term]...)
+			}
+			i = end + term
+		case '[': // CSI: parametros, intermedios y final
+			j := i + 2
+			for j < len(data) && data[j] >= 0x30 && data[j] <= 0x3f {
+				j++
+			}
+			k := j
+			for k < len(data) && data[k] >= 0x20 && data[k] <= 0x2f {
+				k++
+			}
+			if k >= len(data) {
+				return append(out, data[i:]...)
+			}
+			if data[k] < 0x40 || data[k] > 0x7e {
+				out = append(out, c) // CSI malformada: no tocar
+				i++
+				continue
+			}
+			if !esConsultaCSI(data[i+2:j], data[j:k], data[k]) {
+				out = append(out, data[i:k+1]...)
+			}
+			i = k + 1
+		case 'Z': // DECID: pide atributos como DA
+			i += 2
+		default: // ESC + intermedios + final (charset, etc.)
+			j := i + 1
+			for j < len(data) && data[j] >= 0x20 && data[j] <= 0x2f {
+				j++
+			}
+			if j < len(data) && data[j] >= 0x30 && data[j] <= 0x7e {
+				out = append(out, data[i:j+1]...)
+				i = j + 1
+			} else {
+				out = append(out, data[i:i+2]...)
+				i += 2
+			}
+		}
+	}
+	return out
+}
+
+// esConsultaAPC: graphics query de kitty (APC G a=q,...). Solo se
+// mira la parte de control, antes del ';': el base64 de una imagen
+// puede contener "a=q" por casualidad y no es una consulta.
+func esConsultaAPC(payload []byte) bool {
+	if len(payload) == 0 || payload[0] != 'G' {
+		return false
+	}
+	control, _, _ := bytes.Cut(payload[1:], []byte(";"))
+	for _, campo := range bytes.Split(control, []byte(",")) {
+		if string(campo) == "a=q" {
+			return true
+		}
+	}
+	return false
+}
+
+// finCadenaTerm busca el fin de una cadena OSC/DCS/APC desde from.
+// Devuelve el indice donde acaba el payload y el largo del
+// terminador (BEL=1, ST=2). Un ESC que no es ST aborta la cadena
+// sin consumirlo. Sin terminador devuelve -1.
+func finCadenaTerm(data []byte, from int, bel bool) (int, int) {
+	for i := from; i < len(data); i++ {
+		switch {
+		case bel && data[i] == 0x07:
+			return i, 1
+		case data[i] == 0x1b:
+			if i+1 < len(data) && data[i+1] == '\\' {
+				return i, 2
+			}
+			return i, 0
+		}
+	}
+	return -1, 0
+}
+
+// esConsultaOSC: OSC numerico con un campo "?" (11;?, 4;1;?,
+// 52;c;?). El OSC 8 de hipervinculos no es consulta.
+func esConsultaOSC(payload []byte) bool {
+	campos := bytes.Split(payload, []byte(";"))
+	if len(campos) < 2 || string(campos[0]) == "8" {
+		return false
+	}
+	for _, c := range campos[0] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	for _, campo := range campos[1:] {
+		if string(campo) == "?" {
+			return true
+		}
+	}
+	return false
+}
+
+// esConsultaCSI decide si una CSI pide respuesta a la terminal.
+func esConsultaCSI(params, inter []byte, final byte) bool {
+	var prefijo byte
+	if len(params) > 0 && strings.IndexByte("<=>?", params[0]) >= 0 {
+		prefijo = params[0]
+		params = params[1:]
+	}
+	switch final {
+	case 'c': // DA1/DA2/DA3 (CSI ? ... c seria la respuesta)
+		return prefijo != '?'
+	case 'n': // DSR y reportes afines, incluido CSI ? 996 n
+		return true
+	case 'p', 'w': // DECRQM y demas pedidos con $
+		return string(inter) == "$"
+	case 'q': // XTVERSION (CSI > q)
+		return prefijo == '>' || string(inter) == "$"
+	case 'u': // kitty keyboard: CSI ? u pregunta, > = < fijan
+		return prefijo == '?'
+	case 'm': // CSI ? ... m pregunta modifyOtherKeys
+		return prefijo == '?'
+	case 'x': // DECREQTPARM
+		return prefijo == 0 || string(inter) == "$"
+	case 't': // XTWINOPS: reportes, no manipulacion de ventana
+		if string(inter) == "$" {
+			return true
+		}
+		primero, _, _ := strings.Cut(string(params), ";")
+		switch primero {
+		case "11", "13", "14", "15", "16", "18", "19", "20", "21":
+			return true
+		}
+	}
+	return false
 }
 
 // input: teclas con secuencia por cliente, sin duplicar reenvios.

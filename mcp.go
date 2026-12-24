@@ -75,7 +75,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		rpcResult(w, req.ID, res)
 	case "tools/list":
-		res := map[string]any{"tools": toolDefs()}
+		res := map[string]any{"tools": append(toolDefs(), a.moduleToolDefs()...)}
 		if alerts := a.guardianAlerts(); len(alerts) > 0 {
 			res["guardian"] = alerts
 		}
@@ -391,6 +391,9 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		a.tm().stop(args.ID, false)
 		return text(fmt.Sprintf("tunel %d detenido", args.ID), false)
 	default:
+		if out, isErr, ok := a.callModuleTool(name, raw); ok {
+			return text(out, isErr)
+		}
 		return text("herramienta desconocida: "+name, true)
 	}
 }

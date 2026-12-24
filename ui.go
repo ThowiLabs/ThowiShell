@@ -65,6 +65,8 @@ var pageDescriptions = map[string]string{
 	"Atajos":     "Atajos de ThowiShell: comandos guardados para abrir en consola efimera o en segundo plano.",
 	"Dashboard":  "Dashboard de ThowiShell: CPU, RAM, disco y GPU en vivo, con totales de tokens, tuneles, procesos y clientes.",
 	"Conexiones": "Conexiones OAuth de ThowiShell: renombra o elimina los clientes MCP autorizados.",
+	"Modulos":    "Modulos de ThowiShell: activa o desactiva implementaciones como Telegram sin recompilar.",
+	"Telegram":   "Modulo Telegram de ThowiShell: empareja tu chat y recibe mensajes y archivos del agente.",
 	"Conectar":   "Conecta Claude, Codex, Muse u otro cliente MCP a ThowiShell por OAuth o token.",
 	"Cuenta":     "Cuenta de ThowiShell: cambia tu contrasena con confirmacion.",
 	"Taste":      "Taste de ThowiShell: preferencias del usuario que los agentes aplican sin repetirlas.",

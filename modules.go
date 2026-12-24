@@ -1,0 +1,343 @@
+package main
+
+// Sistema de modulos: cada modulo vive en modules/<id>, se registra
+// solo en init() y el nucleo lo descubre por modules/api. main
+// importa modules/all (los presentes); borrar la carpeta de un
+// modulo y su linea en modules/all compila sin el. Aqui vive el
+// gestor: estado activado/desactivado persistido en settings,
+// arranque con recuperacion de panicos, despacho dinamico de rutas
+// /modules/<id>/... y de herramientas MCP, y la pagina Modulos.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"html"
+	"html/template"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/ThowiLabs/thowishell/modules/api"
+)
+
+const iconModules = `<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>`
+
+type moduleState struct {
+	mod      api.Module
+	manifest api.Manifest
+	enabled  bool   // eleccion del usuario, persistida
+	started  bool   // arrancado y aportando herramientas/paginas
+	err      string // error de arranque si lo hubo
+	cancel   context.CancelFunc
+}
+
+type moduleManager struct {
+	app *app
+	mu  sync.Mutex
+	all []*moduleState
+}
+
+// initModules descubre los modulos registrados y arranca los
+// activados. Un modulo que falla al arrancar queda desactivado con
+// el error a la vista; el resto sigue.
+func (a *app) initModules(ctx context.Context) {
+	mm := &moduleManager{app: a}
+	a.modules = mm
+	for _, mod := range api.Registered() {
+		st := &moduleState{mod: mod, manifest: mod.Manifest(), enabled: true}
+		if v, ok := a.setting("module:" + st.manifest.ID + ":enabled"); ok {
+			st.enabled = v == "1"
+		}
+		mm.all = append(mm.all, st)
+		if st.enabled {
+			mm.start(ctx, st)
+		}
+	}
+}
+
+func (a *app) setting(key string) (string, bool) {
+	var v string
+	err := a.store.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&v)
+	return v, err == nil
+}
+
+func (a *app) setSetting(key, value string) {
+	_, _ = a.store.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+}
+
+// start arranca un modulo recuperando panicos: si revienta, queda
+// desactivado y ThowiShell sigue sin el.
+func (mm *moduleManager) start(ctx context.Context, st *moduleState) {
+	mctx, cancel := context.WithCancel(ctx)
+	st.cancel = cancel
+	st.err = ""
+	defer func() {
+		if rec := recover(); rec != nil {
+			st.started = false
+			st.err = fmt.Sprintf("panico al arrancar: %v", rec)
+			log.Printf("modulo %s desactivado: %s", st.manifest.ID, st.err)
+		}
+	}()
+	if err := st.mod.Start(mctx, moduleCore{app: mm.app, id: st.manifest.ID}); err != nil {
+		st.started = false
+		st.err = err.Error()
+		log.Printf("modulo %s desactivado: %v", st.manifest.ID, err)
+		return
+	}
+	st.started = true
+	log.Printf("modulo %s activo (v%s)", st.manifest.ID, st.manifest.Version)
+}
+
+func (mm *moduleManager) stop(st *moduleState) {
+	if st.cancel != nil {
+		st.cancel()
+		st.cancel = nil
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_ = st.mod.Stop()
+	}()
+	st.started = false
+}
+
+// shutdown detiene todos los modulos al apagar.
+func (mm *moduleManager) shutdown() {
+	if mm == nil {
+		return
+	}
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+	for _, st := range mm.all {
+		if st.started {
+			mm.stop(st)
+		}
+	}
+}
+
+// active devuelve los modulos arrancados (aportan herramientas,
+// rutas y sidebar). Desactivado o con error de arranque: fuera.
+func (mm *moduleManager) active() []*moduleState {
+	if mm == nil {
+		return nil
+	}
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+	var out []*moduleState
+	for _, st := range mm.all {
+		if st.enabled && st.started {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (mm *moduleManager) byID(id string) *moduleState {
+	mm.mu.Lock()
+	defer mm.mu.Unlock()
+	for _, st := range mm.all {
+		if st.manifest.ID == id {
+			return st
+		}
+	}
+	return nil
+}
+
+// toolDefs de modulos activos, validando el prefijo <id>_ para que
+// ninguna herramienta de modulo pise una del nucleo.
+func (a *app) moduleToolDefs() []map[string]any {
+	var out []map[string]any
+	for _, st := range a.modules.active() {
+		for _, t := range st.mod.Tools() {
+			if !strings.HasPrefix(t.Name, st.manifest.ID+"_") {
+				continue
+			}
+			out = append(out, map[string]any{
+				"name": t.Name, "description": t.Description, "inputSchema": t.InputSchema,
+			})
+		}
+	}
+	return out
+}
+
+// callModuleTool despacha una herramienta de modulo activo.
+func (a *app) callModuleTool(name string, raw json.RawMessage) (string, bool, bool) {
+	for _, st := range a.modules.active() {
+		if !strings.HasPrefix(name, st.manifest.ID+"_") {
+			continue
+		}
+		for _, t := range st.mod.Tools() {
+			if t.Name == name {
+				text, isErr := func() (string, bool) {
+					defer func() { _ = recover() }()
+					return t.Call(raw)
+				}()
+				return text, isErr, true
+			}
+		}
+	}
+	return "", false, false
+}
+
+// navItems de modulos activos para el sidebar.
+func (a *app) moduleNavItems() []navItem {
+	var out []navItem
+	for _, st := range a.modules.active() {
+		for _, n := range st.mod.Nav() {
+			out = append(out, navItem{Href: n.Href, Icon: template.HTML(n.Icon), Label: n.Label})
+		}
+	}
+	return out
+}
+
+// moduleDispatch enruta /modules/<id>/... al modulo activo dueno de
+// la ruta exacta. Desactivado o ruta desconocida: 404. Las rutas no
+// publicas exigen sesion y CSRF como el resto del panel.
+func (a *app) moduleDispatch(w http.ResponseWriter, r *http.Request) {
+	for _, st := range a.modules.active() {
+		for _, route := range st.mod.Routes() {
+			if route.Method != r.Method || route.Path != r.URL.Path {
+				continue
+			}
+			if route.Public {
+				route.Handler(w, r)
+			} else {
+				a.requireAuth(route.Handler)(w, r)
+			}
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+// --- pagina Modulos ---
+
+func (a *app) modulesPage(w http.ResponseWriter, r *http.Request) {
+	var b strings.Builder
+	b.WriteString(`<div class="page-head"><h1>Modulos</h1></div>`)
+	if a.modules == nil || len(a.modules.all) == 0 {
+		b.WriteString(`<div class="card muted">Este binario no trae modulos.</div>`)
+	}
+	if a.modules != nil {
+		for _, st := range a.modules.all {
+			m := st.manifest
+			estado := `<span class="badge">Desactivado</span>`
+			if st.enabled && st.started {
+				estado = `<span class="badge ok">Activo</span>`
+			} else if st.enabled && st.err != "" {
+				estado = `<span class="badge">Error al arrancar</span>`
+			}
+			b.WriteString(`<div class="card"><div class="page-head"><h2>` + m.Icon + ` ` +
+				html.EscapeString(m.Name) + ` <span class="muted">v` + html.EscapeString(m.Version) + `</span></h2>` + estado + `</div>`)
+			b.WriteString(`<p class="muted">` + html.EscapeString(m.Description) + `</p>`)
+			if st.err != "" {
+				b.WriteString(`<div class="err">` + html.EscapeString(st.err) + `</div>`)
+			}
+			if st.started {
+				if s, ok := st.mod.(api.Statuser); ok {
+					if status := s.Status(); status != "" {
+						b.WriteString(`<p>Estado: <strong>` + html.EscapeString(status) + `</strong></p>`)
+					}
+				}
+				tools := st.mod.Tools()
+				if len(tools) > 0 {
+					names := make([]string, 0, len(tools))
+					for _, t := range tools {
+						names = append(names, t.Name)
+					}
+					b.WriteString(`<p class="muted">Herramientas MCP: <code>` +
+						html.EscapeString(strings.Join(names, ", ")) + `</code></p>`)
+				}
+			}
+			label := "Activar"
+			if st.enabled {
+				label = "Desactivar"
+			}
+			b.WriteString(`<div class="dialog-actions" style="justify-content:flex-start">`)
+			for _, n := range st.mod.Nav() {
+				if st.started {
+					b.WriteString(`<a class="btn ghost" href="` + html.EscapeString(n.Href) + `">Abrir</a>`)
+				}
+				break
+			}
+			b.WriteString(`<form method="post" action="/modules/` + html.EscapeString(m.ID) + `/toggle" style="display:inline">` +
+				`<input type="hidden" name="_csrf" value="` + a.csrfToken(r) + `">` +
+				`<button class="btn" type="submit">` + label + `</button></form></div></div>`)
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(a.pageHead(r, "Modulos") + a.nav(r) + `<main>` + b.String() + `</main></body></html>`))
+}
+
+// toggleModule activa/desactiva sin recompilar: al desactivar se
+// detiene y desaparecen sus herramientas, rutas y entrada de sidebar.
+func (a *app) toggleModule(w http.ResponseWriter, r *http.Request) {
+	st := a.modules.byID(r.PathValue("id"))
+	if st == nil {
+		http.NotFound(w, r)
+		return
+	}
+	a.modules.mu.Lock()
+	defer a.modules.mu.Unlock()
+	st.enabled = !st.enabled
+	if st.enabled {
+		a.setSetting("module:"+st.manifest.ID+":enabled", "1")
+		a.modules.start(context.Background(), st)
+	} else {
+		a.setSetting("module:"+st.manifest.ID+":enabled", "0")
+		a.modules.stop(st)
+	}
+	http.Redirect(w, r, "/modules", http.StatusSeeOther)
+}
+
+// --- adaptador del nucleo para los modulos ---
+
+type moduleCore struct {
+	app *app
+	id  string
+}
+
+func (c moduleCore) DB() *sql.DB     { return c.app.store.db }
+func (c moduleCore) DataDir() string { return c.app.cfg.DataDir }
+func (c moduleCore) Secret(name string) (string, error) {
+	return c.app.secretValue(name)
+}
+func (c moduleCore) SaveSecret(name, description, note, value string) error {
+	return c.app.saveSecretNote(0, name, "permanente", description, value, note)
+}
+func (c moduleCore) DeleteSecret(name string) bool { return c.app.deleteSecret(name) }
+func (c moduleCore) GuardianAlerts() []string {
+	var out []string
+	for _, alert := range c.app.guardianAlerts() {
+		out = append(out, alert.Mensaje)
+	}
+	return out
+}
+func (c moduleCore) StartProcess(name, command, cwd string) (int64, int, error) {
+	p, err := c.app.procs.start(name, command, cwd, baseEnv(false), nil, false, "")
+	if err != nil {
+		return 0, 0, err
+	}
+	return p.ID, p.PID, nil
+}
+func (c moduleCore) StopProcess(id int64, force bool) error {
+	_, err := c.app.procs.stop(id, force)
+	return err
+}
+func (c moduleCore) CSRFToken(r *http.Request) string { return c.app.csrfToken(r) }
+func (c moduleCore) RenderPage(w http.ResponseWriter, r *http.Request, title, body string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte(c.app.pageHead(r, title) + c.app.nav(r) + `<main>` + body + `</main></body></html>`))
+}
+func (c moduleCore) Modal(id, title string, open bool, body string) string {
+	return modalHTML(id, title, open, body)
+}
+func (c moduleCore) ConfirmButton(action, title, text, label, icon, class string) string {
+	return confirmButton(action, title, text, label, icon, class)
+}
+func (c moduleCore) Logf(format string, args ...any) {
+	log.Printf("modulo %s: %s", c.id, fmt.Sprintf(format, args...))
+}

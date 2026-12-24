@@ -23,6 +23,7 @@ import (
 
 	"github.com/ThowiLabs/thowikit/design"
 	"github.com/ThowiLabs/thowikit/terminal"
+	_ "github.com/ThowiLabs/thowishell/modules/all" // modulos presentes (borrar carpeta+linea los quita)
 )
 
 // version es la version del binario (semver sin la v, ej. 0.1.0).
@@ -214,6 +215,7 @@ type app struct {
 	tunnels *tunnelManager
 	procs   *procManager
 	metrics *metricsSampler
+	modules *moduleManager
 	// permKey: solo clave vieja (contrasena) en memoria para migrar
 	// permanentes antiguos. serverKey: clave persistida en datos.
 	secretsMu sync.Mutex
@@ -291,6 +293,8 @@ func runCtx(ctx context.Context, args []string) error {
 	a.migrateWrappedPermanentes() // envueltos viejos: migran sin login
 	a.cleanupExpiredFill()        // enlaces vencidos: fuera token y tunel propio
 	a.cleanupExpiredLinks()
+	a.initModules(ctx) // modulos activados; si uno falla, sigue sin el
+	defer a.modules.shutdown()
 	a.tunnels.relaunch() // los tuneles activos se relanzan solos
 	defer a.tunnels.closeAll()
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
@@ -361,6 +365,10 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("POST /downloads", a.requireAuth(a.createDownloadHandler))
 	mux.HandleFunc("POST /downloads/revoke/{id}", a.requireAuth(a.revokeDownloadHandler))
 	mux.HandleFunc("GET /connect", a.requireAuth(a.connectPage))
+	mux.HandleFunc("GET /modules", a.requireAuth(a.modulesPage))
+	mux.HandleFunc("POST /modules/{id}/toggle", a.requireAuth(a.toggleModule))
+	mux.HandleFunc("GET /modules/{rest...}", a.moduleDispatch)
+	mux.HandleFunc("POST /modules/{rest...}", a.moduleDispatch)
 	mux.HandleFunc("GET /taste", a.requireAuth(a.tastePage))
 	mux.HandleFunc("POST /taste", a.requireAuth(a.createTasteHandler))
 	mux.HandleFunc("POST /taste/edit/{id}", a.requireAuth(a.editTasteHandler))

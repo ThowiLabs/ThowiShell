@@ -1,0 +1,143 @@
+// Paquete api: contrato entre el nucleo de ThowiShell y los modulos.
+//
+// Cada modulo vive en su carpeta (modules/<id>) y se registra solo
+// con init() llamando a Register. El nucleo no importa ningun modulo
+// concreto: main importa modules/all, que a su vez importa los
+// modulos presentes. Para quitar un modulo del binario basta borrar
+// su carpeta y su linea en modules/all/all.go; el resto compila sin
+// cambios porque nada del nucleo depende de el.
+//
+// Un modulo aporta herramientas MCP (con prefijo <id>_), paginas y
+// rutas del panel, tablas propias (via Core.DB) y trabajo en segundo
+// plano (goroutine atada al contexto de Start o procesos del nucleo).
+// Recibe del nucleo solo la interfaz Core: BD, secretos, procesos,
+// guardian y helpers del panel. Activar/desactivar se hace en el
+// panel sin recompilar: desactivado, sus herramientas y paginas
+// desaparecen. Si Start falla o entra en panico, el nucleo lo deja
+// desactivado con el error visible y el resto sigue.
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"sync"
+)
+
+// Manifest describe el modulo en la pagina Modulos del panel.
+type Manifest struct {
+	ID          string // identificador corto, prefijo de herramientas (ej. "telegram")
+	Name        string // nombre visible (ej. "Telegram")
+	Description string // una linea: que hace
+	Version     string // version del modulo (ej. "0.1.0")
+	Icon        string // SVG inline (viewBox 24, trazo currentColor como el resto)
+}
+
+// Tool es una herramienta MCP del modulo. El nucleo exige que Name
+// empiece por "<id>_" para que no choque con las del nucleo.
+type Tool struct {
+	Name        string
+	Description string
+	InputSchema map[string]any // JSON Schema del objeto de argumentos
+	// Call ejecuta la herramienta: texto de salida y si es error,
+	// igual que las herramientas del nucleo.
+	Call func(args json.RawMessage) (string, bool)
+}
+
+// Route es una ruta HTTP del modulo. Las rutas viven bajo
+// /modules/<id>/... y por defecto exigen sesion del panel (y CSRF en
+// POST) igual que el resto de paginas. Public=true las deja sin
+// sesion (webhooks); el modulo responde de su seguridad.
+type Route struct {
+	Method  string // GET o POST
+	Path    string // ruta exacta, ej. /modules/telegram
+	Public  bool
+	Handler http.HandlerFunc
+}
+
+// NavItem es una entrada del sidebar del modulo (solo si esta
+// activo y arrancado).
+type NavItem struct {
+	Href  string
+	Icon  string // SVG inline
+	Label string
+}
+
+// Module es lo que implementa cada modulo.
+type Module interface {
+	Manifest() Manifest
+	// Start arranca el modulo (tablas propias, goroutines). El
+	// contexto se cancela al desactivarlo o apagar ThowiShell.
+	// Devolver error lo deja desactivado sin tumbar el resto.
+	Start(ctx context.Context, core Core) error
+	// Stop detiene lo que Start arranco. Debe ser idempotente.
+	Stop() error
+	Tools() []Tool
+	Routes() []Route
+	Nav() []NavItem
+}
+
+// Statuser es opcional: estado corto para la pagina Modulos
+// (ej. "sin token", "emparejado con @usuario").
+type Statuser interface {
+	Status() string
+}
+
+// Core es todo lo que el nucleo ofrece a un modulo. Nada mas: el
+// modulo no importa el paquete main ni conoce sus tipos.
+type Core interface {
+	// DB es la SQLite compartida; las tablas del modulo llevan su
+	// prefijo (ej. telegram_state) y se crean en Start.
+	DB() *sql.DB
+	// DataDir es la carpeta de datos de la instancia.
+	DataDir() string
+	// Secret devuelve el valor de un secreto guardado. Nunca lo
+	// imprimas ni lo devuelvas en una herramienta.
+	Secret(name string) (string, error)
+	// SaveSecret guarda un secreto permanente cifrado (pisa el
+	// anterior con el mismo nombre).
+	SaveSecret(name, description, note, value string) error
+	// DeleteSecret elimina un secreto por nombre.
+	DeleteSecret(name string) bool
+	// GuardianAlerts devuelve los avisos activos del guardian
+	// (vacio si todo esta bien).
+	GuardianAlerts() []string
+	// StartProcess arranca un comando en segundo plano como
+	// process_start y devuelve id y pid.
+	StartProcess(name, command, cwd string) (id int64, pid int, err error)
+	// StopProcess detiene un proceso en segundo plano por id.
+	StopProcess(id int64, force bool) error
+	// CSRFToken es el token CSRF de la sesion para formularios.
+	CSRFToken(r *http.Request) string
+	// RenderPage pinta una pagina del panel con layout y sidebar
+	// compartidos; body es el HTML del contenido (ya escapado).
+	RenderPage(w http.ResponseWriter, r *http.Request, title, body string)
+	// Modal envuelve un formulario en el dialogo del panel.
+	Modal(id, title string, open bool, body string) string
+	// ConfirmButton es un boton icono que pide confirmacion
+	// Material antes de enviar el POST a action.
+	ConfirmButton(action, title, text, label, icon, class string) string
+	// Logf escribe en el log de ThowiShell con prefijo del modulo.
+	Logf(format string, args ...any)
+}
+
+var (
+	mu       sync.Mutex
+	registry []Module
+)
+
+// Register anade un modulo al registro. Lo llama el init() de cada
+// modulo; el orden de registro es el orden en el panel.
+func Register(m Module) {
+	mu.Lock()
+	defer mu.Unlock()
+	registry = append(registry, m)
+}
+
+// Registered devuelve los modulos registrados en este binario.
+func Registered() []Module {
+	mu.Lock()
+	defer mu.Unlock()
+	return append([]Module(nil), registry...)
+}

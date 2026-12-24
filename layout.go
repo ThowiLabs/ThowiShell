@@ -104,7 +104,9 @@ func (a *app) nav(r *http.Request) string {
 		{Href: "/processes", Icon: iconProcess, Label: "Procesos"},
 		{Href: "/taste", Icon: iconTaste, Label: "Taste"},
 		{Href: "/connect", Icon: iconPlug, Label: "Conectar"},
+		{Href: "/modules", Icon: iconModules, Label: "Modulos"},
 	}
+	items = append(items, a.moduleNavItems()...)
 	title := "Dashboard"
 	if r.URL.Path == "/account" {
 		title = "Cuenta"

@@ -1,0 +1,10 @@
+// Paquete all importa los modulos presentes en este binario.
+//
+// Para quitar un modulo: borra su carpeta (modules/<id>) y su linea
+// de importacion aqui. ThowiShell compila y funciona sin el.
+// Para anadir uno: crea modules/<id> registrandose en init() y
+// anade su importacion a esta lista.
+package all
+
+import (
+)

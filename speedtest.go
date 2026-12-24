@@ -320,6 +320,7 @@ func (a *app) speedInternet(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	speedNoStore(w)
+	w.Header().Set("Cache-Control", "no-store, no-transform") // sin compresion: es SSE
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher, _ := w.(http.Flusher)

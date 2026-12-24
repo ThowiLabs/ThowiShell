@@ -244,6 +244,14 @@ que reenvía (cloudflared lo hace con `CF-Connecting-IP`; en
 Caddy/nginx revisa que no dejen pasar las que mande el cliente), o el
 cliente podrá inyectarlas a través del proxy.
 
+Ojo con los **quick tunnels de Cloudflare** (`trycloudflare.com`, sin
+cuenta): Cloudflare documenta que no soportan Server-Sent Events y en
+la práctica bufferizan el flujo (~128 KiB antes de entregar nada), así
+que la terminal y el speedtest en vivo no fluirán por esa URL aunque
+el panel, el login, OAuth y MCP funcionen. Para la terminal remota usa
+un túnel nombrado de Cloudflare con dominio propio, Caddy/nginx con
+TLS, o la LAN.
+
 También se puede pasar como argumento: `-trust-proxy auto`. La
 misma detección de IP (`TRUST_PROXY`) vale para los límites por IP
 de los módulos (p. ej. la URL de consulta de Telegram).

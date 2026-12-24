@@ -271,3 +271,34 @@ func TestWorkflowSHA(t *testing.T) {
 		}
 	}
 }
+
+// SSE tras proxy: no-transform para que el proxy no comprima (y
+// bufferice) el flujo de la terminal. Verificado con cloudflared
+// real: el quick tunnel bufferiza ~128 KiB (limitacion documentada
+// de Cloudflare, no del servidor); con dominio propio el flujo debe
+// llegar sin transformar.
+func TestTermSSESinTransformar(t *testing.T) {
+	s := &termSession{id: "s1", estado: termTerminada,
+		subs: map[chan termChunk]struct{}{}, done: make(chan struct{}),
+		inputSeq: map[string]int64{}}
+	m := &termManager{all: map[string]*termSession{"s1": s}}
+	req := httptest.NewRequest(http.MethodGet, "/terminal/sesiones/s1/flujo", nil)
+	req.SetPathValue("id", "s1")
+	rec := httptest.NewRecorder()
+	m.stream(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("SSE: HTTP %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("Content-Type %q", ct)
+	}
+	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-transform") {
+		t.Fatalf("Cache-Control sin no-transform: %q", cc)
+	}
+	if rec.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatal("falta X-Accel-Buffering: no")
+	}
+	if !strings.Contains(rec.Body.String(), "event: hola") {
+		t.Fatalf("sin hola: %q", rec.Body.String())
+	}
+}

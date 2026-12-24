@@ -971,7 +971,10 @@ func (m *termManager) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	// no-transform: que un proxy con TLS (Cloudflare con dominio
+	// propio, Caddy) no comprima el flujo; comprimir es bufferizar
+	// y la terminal dejaria de ser en vivo.
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
 	rc := http.NewResponseController(w)
 	send := func(format string, args ...any) bool {

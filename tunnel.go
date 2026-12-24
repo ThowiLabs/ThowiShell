@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -39,6 +40,8 @@ type tunnelRow struct {
 	Expires int64  `json:"expires"` // 0 = sin caducidad
 	Status  string `json:"status"`
 	Error   string `json:"error,omitempty"`
+	// LastCheck: ultima sonda de la URL publica (unix, 0 = aun no).
+	LastCheck int64 `json:"last_check,omitempty"`
 }
 
 // sensitiveTunnelPorts: servicios que nunca deben salir a internet
@@ -77,8 +80,141 @@ type liveTunnel struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 	mu     sync.Mutex
-	url    string
-	err    error
+	url    string // URL viva; se limpia al desconectar la sesion
+	// publicURL: ultima URL conocida, para sondarla aunque la
+	// sesion interna siga viva (tunel zombi: Gradio perdio el
+	// registro y la URL publica da su 404 propio).
+	publicURL    string
+	err          error
+	estado       string // activo|verificando|recuperando|caido
+	lastCheck    int64
+	fallos       int // 404 de Gradio seguidos
+	recuperadoEn []time.Time
+	sessionStop  context.CancelFunc
+}
+
+// Sonda de tuneles: cada minuto se pide la URL publica; dos 404 de
+// Gradio seguidos re-registran solo ese tunel (cerrar la sesion FRP
+// y reconectar con el mismo proxy recupera la misma URL). Tope de
+// recuperaciones por hora para no martillar a Gradio.
+var (
+	tunnelProbeInterval = time.Minute
+	tunnelProbeTimeout  = 10 * time.Second
+)
+
+const (
+	tunnelProbeFallosMax    = 2
+	tunnelRecoverMaxPerHour = 6
+	// Marca del 404 propio de Gradio cuando no hay interfaz
+	// registrada; un 404 del servicio local no la trae.
+	gradio404Marker = "No interface is running"
+)
+
+type probeResult int
+
+const (
+	probeOK probeResult = iota
+	probeGradio404
+	probeSinRespuesta // red/timeout: no prueba nada, no cuenta
+)
+
+// classifyProbe distingue el 404 de Gradio del 404 del servicio.
+func classifyProbe(status int, body []byte) probeResult {
+	if status == http.StatusNotFound && strings.Contains(string(body), gradio404Marker) {
+		return probeGradio404
+	}
+	return probeOK
+}
+
+// probeTunnelURL pide una ruta centinela de la URL publica.
+func probeTunnelURL(ctx context.Context, publicURL string) probeResult {
+	ctx, cancel := context.WithTimeout(ctx, tunnelProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimSuffix(publicURL, "/")+"/__thowishell_sonda__", nil)
+	if err != nil {
+		return probeSinRespuesta
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	res, err := client.Do(req)
+	if err != nil {
+		return probeSinRespuesta
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 8<<10))
+	return classifyProbe(res.StatusCode, body)
+}
+
+// registrarSonda aplica el resultado y dice si toca re-registrar.
+func (l *liveTunnel) registrarSonda(res probeResult, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lastCheck = now.Unix()
+	switch res {
+	case probeOK:
+		l.fallos = 0
+		l.estado = "activo"
+		return false
+	case probeSinRespuesta:
+		if l.estado != "recuperando" && l.estado != "caido" {
+			l.estado = "verificando"
+		}
+		return false
+	}
+	l.fallos++
+	if l.fallos < tunnelProbeFallosMax {
+		l.estado = "verificando"
+		return false
+	}
+	corte := now.Add(-time.Hour)
+	keep := l.recuperadoEn[:0]
+	for _, t := range l.recuperadoEn {
+		if t.After(corte) {
+			keep = append(keep, t)
+		}
+	}
+	l.recuperadoEn = keep
+	if len(l.recuperadoEn) >= tunnelRecoverMaxPerHour {
+		l.estado = "caido"
+		l.fallos = 0
+		return false
+	}
+	l.recuperadoEn = append(l.recuperadoEn, now)
+	l.fallos = 0
+	l.estado = "recuperando"
+	return true
+}
+
+// watch sonda la URL publica del tunel mientras viva.
+func (m *tunnelManager) watch(ctx context.Context, row tunnelRow, live *liveTunnel) {
+	t := time.NewTicker(tunnelProbeInterval)
+	defer t.Stop()
+	for {
+		var now time.Time
+		select {
+		case <-ctx.Done():
+			return
+		case now = <-t.C:
+		}
+		live.mu.Lock()
+		url, estado := live.publicURL, live.estado
+		live.mu.Unlock()
+		if url == "" || estado == "recuperando" {
+			continue
+		}
+		res := probeTunnelURL(ctx, url)
+		if live.registrarSonda(res, now) {
+			log.Printf("tunel %d (puerto %d): la URL publica da 404 de Gradio, re-registrando", row.ID, row.Port)
+			live.mu.Lock()
+			stop := live.sessionStop
+			live.mu.Unlock()
+			if stop != nil {
+				stop() // loop reconecta con el mismo proxy
+			}
+		}
+	}
 }
 
 type tunnelManager struct {
@@ -260,6 +396,7 @@ func (m *tunnelManager) start(row tunnelRow, wait bool) error {
 	ready := make(chan string, 1)
 	firstErr := make(chan error, 1)
 	go m.loop(ctx, row, live, ready, firstErr)
+	go m.watch(ctx, row, live)
 	if !wait {
 		return nil
 	}
@@ -295,12 +432,18 @@ func (m *tunnelManager) loop(ctx context.Context, row tunnelRow, live *liveTunne
 	local := net.JoinHostPort("127.0.0.1", strconv.Itoa(row.Port))
 	delay := time.Second
 	for attempt := 0; ctx.Err() == nil; attempt++ {
-		srv, err := fetchGradioServer(ctx)
+		sctx, sstop := context.WithCancel(ctx)
+		live.mu.Lock()
+		live.sessionStop = sstop
+		live.mu.Unlock()
+		srv, err := fetchGradioServer(sctx)
 		if err == nil {
-			err = gradioSession(ctx, srv, local, row.Proxy, func(url string) {
+			err = gradioSession(sctx, srv, local, row.Proxy, func(url string) {
 				live.mu.Lock()
-				live.url, live.err = url, nil
+				live.url, live.publicURL, live.err = url, url, nil
+				live.estado = "activo"
 				live.mu.Unlock()
+				delay = time.Second
 				m.store.setTunnelURL(row.ID, url)
 				select {
 				case ready <- url:
@@ -308,11 +451,15 @@ func (m *tunnelManager) loop(ctx context.Context, row tunnelRow, live *liveTunne
 				}
 			})
 		}
+		sstop()
 		if ctx.Err() != nil {
 			return
 		}
 		live.mu.Lock()
-		live.err = err
+		live.url = "" // desconectado: la URL ya no es viva
+		if live.estado != "recuperando" && live.estado != "caido" {
+			live.err = err
+		}
 		live.mu.Unlock()
 		if attempt == 0 {
 			select {
@@ -415,15 +562,23 @@ func (m *tunnelManager) decorate(row tunnelRow) tunnelRow {
 	}
 	live.mu.Lock()
 	defer live.mu.Unlock()
+	row.LastCheck = live.lastCheck
 	if live.url != "" {
 		row.URL = live.url
-		row.Status = "activo"
-	} else {
-		row.Status = "conectando"
+	}
+	switch live.estado {
+	case "activo", "verificando", "recuperando", "caido":
+		row.Status = live.estado
+	default:
+		if live.url != "" {
+			row.Status = "activo"
+		} else {
+			row.Status = "conectando"
+		}
 	}
 	if live.err != nil {
 		row.Error = live.err.Error()
-		if live.url == "" {
+		if live.url == "" && row.Status == "conectando" {
 			row.Status = "reintentando"
 		}
 	}
@@ -481,7 +636,7 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 			`<button class="btn" type="submit">`+iconPlus+`Crear tunel</button></div></form>`))
 	tunnels := a.tm().list()
 	if len(tunnels) > 0 {
-		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Puerto</th><th>URL publica</th><th>Estado</th><th>Caduca</th><th></th></tr>`)
+		b.WriteString(`<div class="card"><table><tr><th>Nombre</th><th>Puerto</th><th>URL publica</th><th>Estado</th><th>Verificado</th><th>Caduca</th><th></th></tr>`)
 		for _, t := range tunnels {
 			urlCell := "—"
 			if t.URL != "" {
@@ -509,8 +664,12 @@ func (a *app) renderTunnels(w http.ResponseWriter, r *http.Request, errMsg strin
 			if t.Expires > 0 {
 				caduca = fmtFecha(t.Expires)
 			}
+			verificado := "—"
+			if t.LastCheck > 0 {
+				verificado = time.Unix(t.LastCheck, 0).Format("15:04:05")
+			}
 			b.WriteString(`<tr><td>` + html.EscapeString(t.Name) + `</td><td>` + strconv.Itoa(t.Port) +
-				`</td><td>` + urlCell + `</td><td>` + html.EscapeString(status) + `</td><td>` + caduca + `</td>` +
+				`</td><td>` + urlCell + `</td><td>` + html.EscapeString(status) + `</td><td>` + verificado + `</td><td>` + caduca + `</td>` +
 				`<td style="text-align:right;white-space:nowrap">` + actionBtn +
 				confirmButton("/tunnels/"+id+"/delete", "Eliminar tunel",
 					"Se eliminara el tunel \u00ab"+t.Name+"\u00bb y su URL dejara de responder. No se puede recuperar.",

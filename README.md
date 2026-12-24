@@ -678,6 +678,14 @@ tunel. Los tuneles se guardan en SQLite y los activos se relanzan solos
 al arrancar ThowiShell, recuperando la misma URL. Detener conserva la
 fila para reactivarla; eliminar la borra.
 
+Cada tunel activo se auto-verifica: cada minuto ThowiShell pide su
+URL publica y distingue el 404 propio de Gradio (registro perdido,
+tunel zombi) del 404 del servicio local. Con dos 404 de Gradio
+seguidos re-registra solo ese tunel, recuperando la misma URL, con
+tope de 6 recuperaciones por hora. El panel muestra el estado real
+(activo, verificando, recuperando o caido) y la hora de la ultima
+verificacion.
+
 Por MCP es lo mismo: `tunnel_create` con `port` (y `name` y
 `ttl_hours` opcionales) devuelve la URL publica, `tunnel_list` lista
 y `tunnel_stop` detiene por `id`.

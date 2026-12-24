@@ -286,7 +286,8 @@ func TestCabecerasSeguridad(t *testing.T) {
 	resp.Body.Close()
 	csp := resp.Header.Get("Content-Security-Policy")
 	for _, want := range []string{"default-src 'self'", "frame-ancestors 'none'",
-		"object-src 'none'", "script-src 'self' 'nonce-"} {
+		"object-src 'none'", "script-src 'self' 'nonce-",
+		"style-src 'self' 'unsafe-inline'"} { // xterm inyecta <style> con colores ANSI
 		if !strings.Contains(csp, want) {
 			t.Errorf("CSP sin %q: %s", want, csp)
 		}

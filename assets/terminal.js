@@ -693,7 +693,7 @@
 
       var term = new Terminal({
         cursorBlink: true, fontSize: 14, lineHeight: 1.25,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", "JetBrains Mono", "DejaVu Sans Mono", "Liberation Mono", monospace',
         scrollback: 5000, allowProposedApi: true
       });
       tab.term = term;

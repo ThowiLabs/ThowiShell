@@ -163,9 +163,9 @@ body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;displa
 .term-dot[data-estado="cerrada"]{background:var(--danger);animation:none}
 @keyframes term-pulse{50%{opacity:.35}}
 .term-panes{flex:1;min-height:0;position:relative}
-.term-pane{position:absolute;inset:0;padding:10px 12px;display:none}
+.term-pane{position:absolute;inset:0;display:none}
 .term-pane.activa{display:block}
-.term-pane .xterm{height:100%}
+.term-pane .xterm{height:100%;padding:10px 12px}
 .term-reiniciar{position:absolute;right:16px;bottom:16px;z-index:5;box-shadow:var(--shadow)}
 .term-reiniciar[hidden]{display:none}
 .term-dialog{width:min(640px,100%)}
@@ -211,7 +211,7 @@ body.term-page main{flex:1;min-height:0;max-width:none;margin:0;padding:0;displa
 .term-cambiar-panel{position:absolute;right:14px;bottom:14px;z-index:7;display:inline-flex;align-items:center;gap:8px;box-shadow:var(--shadow)}
 .term-cambiar-panel svg{width:18px;height:18px}
 .term-cambiar-panel[hidden]{display:none}
-@media(max-width:760px){.term-tab{max-width:150px;padding:8px 6px 8px 12px}.term-tab.grupo{max-width:230px}.term-pane{padding:8px}.term-solo-escritorio{display:none}.term-divisor{display:none}}
+@media(max-width:760px){.term-tab{max-width:150px;padding:8px 6px 8px 12px}.term-tab.grupo{max-width:230px}.term-pane .xterm{padding:8px}.term-solo-escritorio{display:none}.term-divisor{display:none}}
 .tk-keys{background:var(--surface-container)!important;border-color:var(--outline-variant)!important}
 .tk-key{background:var(--surface-container-high)!important;color:var(--on-surface)!important;border-color:var(--outline-variant)!important}
 .tk-key.on{background:var(--primary)!important;color:var(--on-primary)!important}

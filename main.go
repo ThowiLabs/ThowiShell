@@ -594,11 +594,13 @@ func (a *app) hostGuard(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
 		// Sin form-action: el POST de autorizacion OAuth redirige al
-		// cliente (otro origen) y Chrome lo bloquearia. style-src-attr
-		// unsafe-inline por los style= del panel y de xterm.
+		// cliente (otro origen) y Chrome lo bloquearia. style-src
+		// unsafe-inline porque el renderer DOM de xterm inyecta un
+		// <style> con los colores ANSI del tema: sin esto htop/btop
+		// se ven sin colores. script-src sigue con nonce.
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; script-src 'self' 'nonce-"+nonce+"'; "+
-				"style-src 'self'; style-src-attr 'unsafe-inline'; "+
+				"style-src 'self' 'unsafe-inline'; "+
 				"img-src 'self' data:; font-src 'self' data:; "+
 				"connect-src 'self'; media-src 'self'; manifest-src 'self'; "+
 				"object-src 'none'; base-uri 'none'; frame-ancestors 'none'")

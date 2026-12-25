@@ -568,6 +568,8 @@ func bodyLimit(path string) int64 {
 		return 16 << 10
 	case path == "/oauth/register":
 		return 64 << 10
+	case path == "/modules/skills/upload", path == "/modules/skills/import":
+		return 18 << 20 // skill de hasta 16 MiB + holgura multipart
 	case path == "/mcp", strings.HasPrefix(path, "/modules/"):
 		return 8 << 20
 	case strings.HasPrefix(path, "/terminal/"):

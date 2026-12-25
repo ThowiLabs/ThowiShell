@@ -384,3 +384,65 @@ body.login-page{background:radial-gradient(900px 520px at 50% -10%,var(--primary
 .shortcut-command{margin:0;background:var(--surface-container);border:1px solid var(--outline-variant);border-radius:var(--radius-sm);padding:12px 14px;white-space:pre-wrap;word-break:break-all;font-size:13px}
 .shortcut-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto}
 .shortcut-actions form{display:contents}
+
+/* Skills: arbol de archivos, editor y vista previa Markdown.
+   Chevron dentro del recuadro (patron .advanced) tambien en carpetas. */
+.skill-head-actions{display:inline-flex;gap:8px;flex-wrap:wrap}
+.skill-toolbar{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+.skill-acciones{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex:none}
+.skill-acciones .btn.small{padding:0 10px}
+.icon-btn.small{width:32px;height:32px}
+.icon-btn.small svg{width:17px;height:17px}
+.skill-dir{border:1px solid var(--outline-variant);border-radius:var(--radius-sm);padding:0 10px;margin:4px 0}
+.skill-dir>summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:650;font-size:13px;padding:8px 2px;list-style:none}
+.skill-dir>summary::-webkit-details-marker{display:none}
+.skill-dir>summary::before{content:'';flex:none;width:7px;height:7px;border-right:2px solid var(--on-surface-variant);border-bottom:2px solid var(--on-surface-variant);transform:rotate(-45deg);transition:transform .18s}
+.skill-dir[open]>summary::before{transform:rotate(45deg)}
+.skill-hijos{padding:2px 0 8px 18px}
+.skill-fila{display:flex;align-items:center;gap:8px;font-size:13px;padding:5px 2px;border-radius:8px}
+.skill-fila:hover{background:var(--surface-container-high)}
+.skill-nombre{display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1;overflow-wrap:anywhere;word-break:break-word}
+.skill-nombre svg{width:18px;height:18px;flex:none;color:var(--on-surface-variant)}
+.skill-size{font-size:11px;flex:none}
+.skill-vacia{font-size:12px;margin:4px 0}
+.skill-editor{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;line-height:1.5}
+.skill-error{margin-top:4px}
+.skill-preview{border:1px solid var(--outline-variant);border-radius:var(--radius-sm);padding:6px 18px;margin-bottom:14px;overflow:auto;max-height:55vh;font-size:14px;line-height:1.55;word-break:break-word}
+.skill-preview pre{overflow:auto}
+.skill-preview code{font-size:12.5px}
+.skill-preview table{display:table}
+.skill-preview img{max-width:100%}
+.skill-explorer{width:100%}
+.skill-explorer-head{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.skill-explorer .skill-fila{padding:7px 8px}
+.skill-explorer .skill-dir{padding:0 12px}
+/* Tarjetas Skills: filas iguales, descripcion truncada a altura
+   fija (3 lineas) y botones al fondo de la tarjeta. */
+.skill-grid{grid-auto-rows:1fr}
+.skill-card{height:100%}
+.skill-card .skill-desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden;height:calc(13px*1.45*3);line-height:1.45;margin:0 0 12px}
+.skill-card .skill-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0}
+.skill-download{padding:0 12px}
+/* Nombre de archivo clicable y pestanas Visualizar/Editar. */
+button.skill-file-open{background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.skill-file-open:hover{color:var(--primary);text-decoration:none}
+.skill-tabs{display:flex;gap:4px;border-bottom:1px solid var(--outline-variant);margin-bottom:14px}
+.skill-tab{display:inline-flex;align-items:center;gap:8px;background:none;border:0;border-bottom:2px solid transparent;padding:10px 14px;margin-bottom:-1px;font-weight:700;font-size:13px;color:var(--on-surface-variant);cursor:pointer}
+.skill-tab svg{width:18px;height:18px}
+.skill-tab:hover{color:var(--on-surface)}
+.skill-tab.activa{color:var(--primary);border-bottom-color:var(--primary)}
+.skill-tab:disabled{opacity:.45;cursor:default}
+.skill-file-view{min-height:220px}
+.skill-code{margin:0;background:none;border:0;padding:8px 0;white-space:pre-wrap;word-break:break-word}
+.skill-ok{margin-bottom:14px}
+#skill-file-view[hidden],#skill-file-edit[hidden],#skill-file-save[hidden],#skill-file-ok[hidden],#skill-file-error[hidden]{display:none}
+/* Modal de archivo a casi todo el viewport: Visualizar/Editar
+   aprovechan ancho y alto, margen minimo de 12px. */
+#modal-skill-archivo{padding:12px}
+#modal-skill-archivo .dialog{width:100%;height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);display:flex;flex-direction:column}
+#skill-file-form{display:flex;flex-direction:column;flex:1;min-height:0}
+#modal-skill-archivo .skill-file-view{flex:1;min-height:0;max-height:none}
+#skill-file-edit{display:flex;flex-direction:column;flex:1;min-height:0}
+#skill-file-edit[hidden]{display:none}
+#skill-file-edit label:last-child{display:flex;flex-direction:column;flex:1;min-height:0;margin-bottom:0}
+#modal-skill-archivo .skill-editor{flex:1;min-height:0;resize:none}

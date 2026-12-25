@@ -444,6 +444,27 @@ claro y oscuro.
 - Formularios de modulo igual que el resto: crear/guardar solo con
   boton + modal a todo el ancho; destructivas (borrar token,
   desemparejar) con confirmacion Material que nombra la accion.
+- Skills: tarjetas de altura fija (grid de filas iguales,
+  descripcion truncada con `line-clamp` a 3 lineas de altura fija,
+  meta de una linea y botones al fondo) con badge
+  Activa/Desactivada/Error y boton **Archivos** al explorador
+  dedicado con el arbol completo de la skill: carpetas desplegables
+  con chevron dentro del recuadro (patron `.advanced`), filas de
+  archivo con tamano y acciones de icono (renombrar, borrar con
+  confirmacion Material) y barra de iconos para nuevo archivo,
+  nueva carpeta y subir. Descargar es solo icono con tooltip y
+  `aria-label`, sin la palabra Zip. Clic en el nombre de un archivo
+  abre un modal unico estilo GitHub a casi todo el viewport
+  (margen minimo, Visualizar/Editar aprovechan ancho y alto) con
+  pestanas **Visualizar** /
+  **Editar**: Visualizar muestra el Markdown renderizado (o el texto
+  plano) y Editar el editor monoespaciado con **Guardar** por fetch
+  sin salir del modal; tras guardar la base se actualiza y se puede
+  volver a Visualizar o cerrar sin aviso. Cerrar (X, Cancelar, clic
+  fuera o Escape) con cambios sin guardar pide la confirmacion
+  Material generica; sin cambios cierra directo.
+  Crear/renombrar/subir/importar solo con boton + modal a todo el
+  ancho; la vista Markdown va en recuadro con scroll propio.
 - Telegram: tarjetas **Bot** (token guardado como secreto, nunca
   visible; nombre del bot confirmado con getMe), **Chat
   emparejado** (badge Emparejado, codigo `/pair 123456` en bloque

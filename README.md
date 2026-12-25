@@ -431,8 +431,20 @@ estandar `io.modelcontextprotocol/skills`: `skills/list` y
 `resources/read` con URIs `skill://`, y como respaldo las
 herramientas `list_skills` y `skill_read` para clientes sin el
 estandar. En **Modulos > Skills** se crean, editan, activan y
-desactivan con boton y modal; los scripts se entregan como texto,
-nunca se ejecutan en el servidor.
+desactivan con boton y modal; las tarjetas miden todas lo mismo
+(descripcion truncada a altura fija, botones al fondo, descarga
+solo icono) y **Archivos** abre el explorador dedicado con el arbol
+completo (`SKILL.md`, `scripts/`, `references/`, `assets/` y
+cualquier carpeta). Clic en un archivo abre un modal unico estilo
+GitHub con pestanas **Visualizar** / **Editar** (Markdown seguro con
+HTML escapado o texto plano; guardar sin salir del modal, y cerrar
+con cambios sin guardar pide confirmacion), crear, renombrar y
+borrar archivos y carpetas, subir archivos e importar la skill
+desde un zip. Topes: 512 archivos, 16 MiB por skill y
+1 MiB de `SKILL.md`; symlinks y rutas fuera de la skill se
+rechazan (tambien zip slip al importar) y el frontmatter se valida
+al importar y al editar `SKILL.md`. Los scripts se entregan como
+texto, nunca se ejecutan en el servidor.
 
 ### Telegram
 

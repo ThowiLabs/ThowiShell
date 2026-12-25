@@ -56,8 +56,8 @@ type module struct {
 
 func (m *module) Manifest() api.Manifest {
 	return api.Manifest{ID: "skills", Name: "Skills",
-		Description: "Catalogo de Agent Skills servido por MCP (estandar io.modelcontextprotocol/skills y list_skills).",
-		Version:     "0.1.0", Icon: icon}
+		Description: "Catalogo de Agent Skills servido por MCP, con arbol de archivos, editor, vista previa e importar/exportar zip.",
+		Version:     "0.2.0", Icon: icon}
 }
 
 func (m *module) Start(ctx context.Context, core api.Core) error {
@@ -499,10 +499,25 @@ func (m *module) toolRead(raw json.RawMessage) (string, bool) {
 func (m *module) Routes() []api.Route {
 	return []api.Route{
 		{Method: "GET", Path: "/modules/skills", Handler: m.page},
+		{Method: "GET", Path: "/modules/skills/explorer", Handler: m.paginaExplorador},
 		{Method: "POST", Path: "/modules/skills/create", Handler: m.crear},
 		{Method: "POST", Path: "/modules/skills/update", Handler: m.actualizar},
-		{Method: "POST", Path: "/modules/skills/toggle", Handler: m.alternar},
+		{Method: "POST", Path: "/modules/skills/skill/toggle", Handler: m.alternar},
 		{Method: "POST", Path: "/modules/skills/delete", Handler: m.borrar},
+		{Method: "GET", Path: "/modules/skills/skills.js", Handler: m.servirJS},
+		{Method: "GET", Path: "/modules/skills/file", Handler: m.leerArchivo},
+		{Method: "GET", Path: "/modules/skills/preview", Handler: m.vistaPrevia},
+		{Method: "POST", Path: "/modules/skills/preview", Handler: m.vistaPrevia},
+		{Method: "GET", Path: "/modules/skills/download", Handler: m.descargarZip},
+		{Method: "POST", Path: "/modules/skills/file/create", Handler: m.crearArchivo},
+		{Method: "POST", Path: "/modules/skills/file/update", Handler: m.actualizarArchivo},
+		{Method: "POST", Path: "/modules/skills/file/rename", Handler: m.renombrar(false)},
+		{Method: "POST", Path: "/modules/skills/file/delete", Handler: m.borrarEntrada(false)},
+		{Method: "POST", Path: "/modules/skills/dir/create", Handler: m.crearCarpeta},
+		{Method: "POST", Path: "/modules/skills/dir/rename", Handler: m.renombrar(true)},
+		{Method: "POST", Path: "/modules/skills/dir/delete", Handler: m.borrarEntrada(true)},
+		{Method: "POST", Path: "/modules/skills/upload", Handler: m.subirArchivo},
+		{Method: "POST", Path: "/modules/skills/import", Handler: m.importar},
 	}
 }
 
@@ -529,16 +544,17 @@ func (m *module) formulario(r *http.Request, id, titulo, accion string, s skill,
 
 func (m *module) page(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
-	b.WriteString(`<div class="page-head"><h1>Skills</h1>` +
-		`<button class="btn" type="button" data-open-modal="modal-skill-nueva">` + iconPlus + `Nueva skill</button></div>`)
+	b.WriteString(`<div class="page-head"><h1>Skills</h1><span class="skill-head-actions">` +
+		`<button class="btn ghost" type="button" data-open-modal="modal-skill-importar">` + iconSubir + `Importar zip</button>` +
+		`<button class="btn" type="button" data-open-modal="modal-skill-nueva">` + iconPlus + `Nueva skill</button></span></div>`)
 	if msg := r.URL.Query().Get("error"); msg != "" {
 		b.WriteString(`<div class="err">` + esc(msg) + `</div>`)
 	}
 	todas := m.escanear()
 	if len(todas) == 0 {
-		b.WriteString(`<div class="card muted">Sin skills todavia. Crea la primera con el boton.</div>`)
+		b.WriteString(`<div class="card muted">Sin skills todavia. Crea la primera o importa un zip.</div>`)
 	} else {
-		b.WriteString(`<div class="modules-grid">`)
+		b.WriteString(`<div class="modules-grid skill-grid">`)
 		for _, s := range todas {
 			estado := `<span class="badge">Desactivada</span>`
 			if s.err != "" {
@@ -546,33 +562,31 @@ func (m *module) page(w http.ResponseWriter, r *http.Request) {
 			} else if s.habilitada {
 				estado = `<span class="badge ok">Activa</span>`
 			}
-			b.WriteString(`<div class="card module-card"><div class="module-open"><span class="module-icon">` + icon +
+			b.WriteString(`<div class="card module-card skill-card"><div class="module-open"><span class="module-icon">` + icon +
 				`</span><span class="module-head"><strong>` + esc(s.nombre) + `</strong></span>` + estado + `</div>`)
+			// Descripcion truncada a altura fija y meta de una linea:
+			// todas las tarjetas miden lo mismo, botones al fondo.
 			if s.err != "" {
-				b.WriteString(`<div class="err">` + esc(s.err) + `</div>`)
+				b.WriteString(`<div class="err skill-desc">` + esc(s.err) + `</div>` +
+					`<p class="muted skill-meta"><code>skill://` + esc(s.nombre) + `/SKILL.md</code></p>`)
 			} else {
-				b.WriteString(`<p class="muted module-desc">` + esc(s.descripcion) + `</p>` +
-					`<p class="muted"><code>skill://` + esc(s.nombre) + `/SKILL.md</code> · ` +
+				b.WriteString(`<p class="muted module-desc skill-desc" title="` + esc(s.descripcion) + `">` + esc(s.descripcion) + `</p>` +
+					`<p class="muted skill-meta"><code>skill://` + esc(s.nombre) + `/SKILL.md</code> · ` +
 					fmt.Sprint(len(s.archivos)) + ` archivos</p>`)
 			}
-			etiqueta := "Activar"
-			if s.habilitada {
-				etiqueta = "Desactivar"
-			}
 			b.WriteString(`<div class="dialog-actions module-actions">` +
-				`<button class="btn ghost" type="button" data-open-modal="modal-skill-` + esc(s.nombre) + `">` + iconPencil + `Editar</button>` +
-				`<form method="post" action="/modules/skills/toggle" style="display:inline">` +
-				`<input type="hidden" name="_csrf" value="` + m.core.CSRFToken(r) + `">` +
-				`<input type="hidden" name="name" value="` + esc(s.nombre) + `">` +
-				`<button class="btn ghost" type="submit">` + etiqueta + `</button></form>` +
+				`<a class="btn ghost" href="/modules/skills/explorer?name=` + url.QueryEscape(s.nombre) + `">` + iconCarpeta + `Archivos</a>` +
+				`<a class="btn ghost skill-download" href="/modules/skills/download?name=` + url.QueryEscape(s.nombre) +
+				`" title="Descargar zip" aria-label="Descargar zip de ` + esc(s.nombre) + `">` + iconDescargar + `</a>` +
 				m.core.ConfirmButton("/modules/skills/delete?name="+url.QueryEscape(s.nombre),
 					"Borrar skill", "Se borra la carpeta de "+s.nombre+" con todos sus archivos.", "Borrar", iconTrash, "danger") +
 				`</div></div>`)
-			b.WriteString(m.formulario(r, "modal-skill-"+s.nombre, "Editar skill", "/modules/skills/update", s, false))
 		}
 		b.WriteString(`</div>`)
 	}
 	b.WriteString(m.formulario(r, "modal-skill-nueva", "Nueva skill", "/modules/skills/create", skill{}, false))
+	b.WriteString(m.modalesArchivos(r))
+	b.WriteString(`<script src="/modules/skills/skills.js"></script>`)
 	m.core.RenderPage(w, r, "Skills", b.String())
 }
 
@@ -601,7 +615,8 @@ func (m *module) guardar(r *http.Request, crear bool) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	contenido := "---\nname: " + nombre + "\ndescription: " + desc + "\n---\n\n" + strings.TrimLeft(cuerpo, "\n")
+	contenido := "---\nname: " + nombre + "\ndescription: " + desc + "\n" +
+		frontmatterExtra(dir) + "---\n\n" + strings.TrimLeft(cuerpo, "\n")
 	if err := escribirAtomico(filepath.Join(dir, "SKILL.md"), []byte(contenido)); err != nil {
 		return err
 	}
@@ -616,6 +631,39 @@ func (m *module) guardar(r *http.Request, crear bool) error {
 		return fmt.Errorf("%s", s.err)
 	}
 	return nil
+}
+
+// frontmatterExtra conserva las claves extra (user-invocable,
+// model...) al editar desde el modal de descripcion: solo name y
+// description se reescriben.
+func frontmatterExtra(dir string) string {
+	datos, err := leerRegular(filepath.Join(dir, "SKILL.md"), maxSkillBytes)
+	if err != nil {
+		return ""
+	}
+	texto := strings.ReplaceAll(string(datos), "\r\n", "\n")
+	if !strings.HasPrefix(texto, "---\n") {
+		return ""
+	}
+	rest := texto[4:]
+	fin := strings.Index(rest, "\n---\n")
+	if fin < 0 {
+		return ""
+	}
+	var extra []string
+	for _, linea := range strings.Split(rest[:fin], "\n") {
+		clave, _, ok := strings.Cut(linea, ":")
+		if ok && (strings.TrimSpace(clave) == "name" || strings.TrimSpace(clave) == "description") {
+			continue
+		}
+		if strings.TrimSpace(linea) != "" {
+			extra = append(extra, linea)
+		}
+	}
+	if len(extra) == 0 {
+		return ""
+	}
+	return strings.Join(extra, "\n") + "\n"
 }
 
 func (m *module) guardarAdjunto(dir, rel, cuerpo string) error {

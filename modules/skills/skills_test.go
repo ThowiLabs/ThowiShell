@@ -151,3 +151,30 @@ func TestPanelCrear(t *testing.T) {
 		t.Fatal("panel sin tarjeta o modal")
 	}
 }
+
+func TestAlternarSoloEsaSkill(t *testing.T) {
+	m := moduloPrueba(t)
+	crearSkill(t, m, "una")
+	crearSkill(t, m, "otra")
+	// La ruta no debe chocar con POST /modules/{id}/toggle (modulo entero).
+	for _, ruta := range m.Routes() {
+		if ruta.Path == "/modules/skills/toggle" {
+			t.Fatal("ruta toggle de skill choca con toggle del modulo")
+		}
+	}
+	rec := httptest.NewRecorder()
+	m.paginaExplorador(rec, httptest.NewRequest("GET", "/modules/skills/explorer?name=una", nil))
+	if !strings.Contains(rec.Body.String(), `action="/modules/skills/skill/toggle"`) {
+		t.Fatalf("formulario desactivar no apunta a la skill: %s", rec.Body.String())
+	}
+	form := strings.NewReader("name=una")
+	req := httptest.NewRequest("POST", "/modules/skills/skill/toggle", form)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	m.alternar(httptest.NewRecorder(), req)
+	if m.habilitada("una") {
+		t.Fatal("una sigue habilitada")
+	}
+	if !m.habilitada("otra") {
+		t.Fatal("otra tambien se desactivo")
+	}
+}

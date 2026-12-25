@@ -103,6 +103,14 @@ type CapabilityProvider interface {
 	Capabilities() map[string]any
 }
 
+// ConfigValuer es opcional: el nucleo puede exponer valores de
+// configuracion no sensibles por nombre (ej. CLOUDFLARED_BIN) a los
+// modulos que lo pidan con type assertion. Nunca secretos: el
+// nucleo decide la lista permitida y devuelve "" para el resto.
+type ConfigValuer interface {
+	ConfigValue(name string) string
+}
+
 // Statuser es opcional: estado corto para la pagina Modulos
 // (ej. "sin token", "emparejado con @usuario").
 type Statuser interface {

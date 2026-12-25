@@ -7,6 +7,7 @@
 package all
 
 import (
+	_ "github.com/ThowiLabs/thowishell/modules/cloudflared"
 	_ "github.com/ThowiLabs/thowishell/modules/skills"
 	_ "github.com/ThowiLabs/thowishell/modules/telegram"
 )

@@ -444,6 +444,23 @@ claro y oscuro.
 - Formularios de modulo igual que el resto: crear/guardar solo con
   boton + modal a todo el ancho; destructivas (borrar token,
   desemparejar) con confirmacion Material que nombra la accion.
+- Cloudflared: tarjeta **Estado** (badge Instalado/Sin instalar con
+  version y origen, badge Cuenta conectada/Sin conectar o
+  Certificado invalido/vencido; botones icono+texto Instalar
+  cloudflared y Login, este con confirmacion Material si ya habia
+  cuenta; login en curso con la URL de autorizacion en bloque
+  `pre` copiable y botones Abrir en pestana nueva, Copiar URL con
+  palomita y Cancelar; el panel consulta el estado de login cada
+  pocos segundos y detecta solo el `cert.pem` valido al aparecer,
+  sin recargar a mano) y
+  tarjeta **Dominios** (tabla dominio enlazado, puerto local, badge
+  Corriendo/Detenido/Reintentando y acciones icono iniciar,
+  detener y eliminar, estas dos con confirmacion Material que
+  nombra el dominio). Crear dominio solo con boton **Nuevo
+  dominio** + modal a todo el ancho; si el dominio ya esta en uso,
+  tarjeta de aviso con boton **Reemplazar DNS** que abre la
+  confirmacion Material antes de pisar el DNS. Sin textos largos y
+  sin mostrar credenciales nunca.
 - Skills: tarjetas de altura fija (grid de filas iguales,
   descripcion truncada con `line-clamp` a 3 lineas de altura fija,
   meta de una linea y botones al fondo) con badge

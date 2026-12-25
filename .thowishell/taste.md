@@ -19,3 +19,7 @@ Preferencias del usuario para este proyecto. ThowiShell las entrega a los agente
 - [2026-12-24] Sin mencionar agentes de IA en README ni capturas (via Muse)
 - [2026-12-24] Capturas del repo en modo oscuro (via Muse)
 - [2026-12-24] En expandibles tipo Avanzado, el pico/chevron va dentro del recuadro, alineado con el texto, nunca fuera del borde; estilo Material y rota al abrir/cerrar (via Muse yahircuentadehost)
+- [2026-12-25] Explorador de archivos dedicado a todo el ancho, nombres completos sin recortar, nunca arbol dentro de tarjeta (via Muse yahircuentadehost)
+- [2026-12-25] Ver/editar unificado estilo GitHub con pestanas Visualizar/Editar y confirmacion Material si cierra con cambios sin guardar (via Muse yahircuentadehost)
+- [2026-12-25] Tarjetas de altura fija con descripcion truncada para diseno uniforme (via Muse yahircuentadehost)
+- [2026-12-25] Botones de accion solo icono con tooltip, sin texto como Zip (via Muse yahircuentadehost)

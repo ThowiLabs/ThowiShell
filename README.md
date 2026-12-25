@@ -422,6 +422,44 @@ que lista los presentes.
   de `modules/api` (manifiesto, Start/Stop, Tools, Routes, Page) y
   registrandote en `init()`, y anade su importacion a `modules/all`.
 
+### Cloudflared
+
+Dominios propios con Cloudflare Tunnel: publica un puerto local en
+tu dominio raiz o un subdominio, sin abrir puertos.
+
+1. En **Modulos > Cloudflared**, si falta el binario, **Instalar
+   cloudflared** descarga el oficial para tu sistema/arquitectura
+   como copia gestionada en `data/bin`, verificada por SHA-256
+   (tambien vale el `cloudflared` del PATH o `CLOUDFLARED_BIN`).
+2. **Login** inicia el login y te da la URL de autorizacion de
+   Cloudflare para copiarla o abrirla en una pestana nueva: elige
+   tu cuenta y dominio, y el panel detecta solo el `cert.pem`
+   valido al aparecer (consulta el estado cada pocos segundos, sin
+   recargar a mano; un certificado ilegible o vencido no cuenta
+   como conectado y se ofrece Login de nuevo). Si ya habias hecho
+   `cloudflared tunnel login` en ese equipo, se detecta ese login.
+   Las credenciales (`cert.pem` y el JSON de cada tunel) viven en
+   `data/cloudflared` con permisos 0700/0600 y nunca se muestran.
+3. **Nuevo dominio** (boton y modal): dominio o subdominio y puerto
+   local. Se crea el tunel nombrado, se apunta el DNS y queda
+   corriendo como proceso gestionado: se relanza solo si
+   ThowiShell reinicia, mientras siga activado. Si el dominio ya
+   tenia DNS o estaba en uso, no se toca nada hasta confirmar el
+   reemplazo en la ventana de confirmacion (solo entonces se usa
+   `--overwrite-dns`).
+4. En la tabla de dominios puedes iniciar, detener (confirmacion) y
+   eliminar cada tunel. Eliminar lo borra en Cloudflare y quita sus
+   credenciales locales; el registro DNS queda en Cloudflare hasta
+   que lo borres ahi.
+
+Por MCP: `cloudflared_status`, `cloudflared_install`,
+`cloudflared_login` (devuelve la URL de autorizacion),
+`cloudflared_domain_check` (solo lectura: DNS y tuneles en uso),
+`cloudflared_domain_create` (con `confirm=true` solo tras
+confirmacion expresa para reemplazar DNS), `cloudflared_list`,
+`cloudflared_start`, `cloudflared_stop` y `cloudflared_delete`
+(exige `confirm=true`). Tope: 20 dominios del modulo.
+
 ### Skills
 
 Catalogo de Agent Skills en `data/skills/<nombre>/SKILL.md` (con

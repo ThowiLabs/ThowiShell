@@ -16,6 +16,7 @@ import (
 	"html"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -365,6 +366,22 @@ func (c moduleCore) Modal(id, title string, open bool, body string) string {
 }
 func (c moduleCore) ConfirmButton(action, title, text, label, icon, class string) string {
 	return confirmButton(action, title, text, label, icon, class)
+}
+
+// ConfigValue expone solo configuracion no sensible a los modulos
+// (api.ConfigValuer). Cualquier otro nombre devuelve "".
+func (c moduleCore) ConfigValue(name string) string {
+	switch name {
+	case "CLOUDFLARED_BIN":
+		return c.app.cfg.CloudflaredBin
+	case "APP_NAME":
+		return c.app.cfg.AppName
+	case "APP_URL":
+		return c.app.cfg.AppURL
+	case "PORT":
+		return strconv.Itoa(c.app.cfg.Port)
+	}
+	return ""
 }
 func (c moduleCore) Logf(format string, args ...any) {
 	log.Printf("modulo %s: %s", c.id, fmt.Sprintf(format, args...))

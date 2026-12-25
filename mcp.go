@@ -65,7 +65,7 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 		rpcResult(w, req.ID, map[string]any{
 			"protocolVersion": version,
 			"capabilities":    a.moduleCapabilities(),
-			"serverInfo":      map[string]any{"name": "thowishell", "version": version},
+			"serverInfo":      map[string]any{"name": "thowishell", "title": a.appName(), "version": version},
 			"instructions":    a.mcpInstructions(),
 		})
 	case "ping":

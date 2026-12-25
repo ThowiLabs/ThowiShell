@@ -212,7 +212,7 @@ func (a *app) speedtestModalHTML(r *http.Request) string {
 	return `<div class="backdrop" id="speedtest-modal" role="dialog" aria-modal="true" aria-label="Speedtest">` +
 		`<div class="dialog st-dialog">` +
 		`<button class="icon-btn st-close" type="button" data-close-modal aria-label="Cerrar">` + iconX + `</button>` +
-		`<div class="st" id="speedtest" data-state="idle" data-csrf="` + esc(a.csrfToken(r)) + `">` +
+		`<div class="st" id="speedtest" data-state="idle" data-csrf="` + esc(a.csrfToken(r)) + `" data-app-name="` + esc(a.appName()) + `">` +
 		`<div class="st-phases">` +
 		phase("ping", "Ping", "ms") + phase("down", "Descarga", "Mbps") + phase("up", "Subida", "Mbps") +
 		`</div>` +
@@ -244,7 +244,7 @@ func (a *app) speedtestModalHTML(r *http.Request) string {
 		`<div class="st-meta">` +
 		`<div class="st-meta-side"><span class="st-meta-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/></svg></span>` +
 		`<span><small class="st-meta-left-label">Tu conexion</small><strong class="st-meta-left-val">` + esc(a.limit.clientIP(r)) + `</strong></span></div>` +
-		`<div class="st-meta-side right"><span><small class="st-meta-right-label">Servidor</small><strong class="st-meta-right-val">ThowiShell · ` + esc(r.Host) + `</strong></span>` +
+		`<div class="st-meta-side right"><span><small class="st-meta-right-label">Servidor</small><strong class="st-meta-right-val">` + esc(a.appName()) + ` · ` + esc(r.Host) + `</strong></span>` +
 		`<span class="st-meta-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span></div>` +
 		`</div>` +
 		`<p class="st-note">Mide el enlace entre tu navegador y este servidor (LAN o tunel), no tu conexion a internet.</p>` +

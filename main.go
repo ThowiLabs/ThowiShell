@@ -47,6 +47,8 @@ type config struct {
 	Port                  int
 	Host                  string // HOST: interfaz de escucha (vacio = todas, LAN; 127.0.0.1 tras proxy)
 	AppURL                string // opcional; vacio = derivar del request
+	AppName               string // APP_NAME: nombre visible (defecto ThowiShell)
+	AppIcon               string // APP_ICON: ruta del icono/favicon (vacio = logo por defecto)
 	DataDir               string
 	Shell                 string // SHELL_CMD opcional; vacio = bash/PowerShell segun SO
 	TrustProxy            string // TRUST_PROXY: auto (defecto), siempre, nunca o IP/CIDR
@@ -107,6 +109,8 @@ func loadConfig(args []string) (config, error) {
 	fPort := fs.Int("port", 0, "puerto HTTP (defecto 8080)")
 	fHost := fs.String("host", "", "interfaz de escucha (defecto todas; 127.0.0.1 tras proxy)")
 	fAppURL := fs.String("app-url", "", "URL publica fija, opcional")
+	fAppName := fs.String("app-name", "", "nombre visible de la instancia (defecto ThowiShell)")
+	fAppIcon := fs.String("app-icon", "", "ruta del icono/favicon personalizado (png, ico, svg, webp, jpg; max 2 MiB)")
 	fData := fs.String("data-dir", "", "directorio de datos (defecto data junto al binario)")
 	fEnv := fs.String("env", ".env", "ruta del archivo .env")
 	fShell := fs.String("shell", "", "shell a usar (defecto bash en Linux, PowerShell en Windows)")
@@ -167,6 +171,8 @@ func loadConfig(args []string) (config, error) {
 			return config{}, err
 		}
 	}
+	cfg.AppName = sanitizeAppName(pick(*fAppName, "APP_NAME"))
+	cfg.AppIcon = strings.TrimSpace(pick(*fAppIcon, "APP_ICON"))
 	cfg.AppURL = strings.TrimSuffix(pick(*fAppURL, "APP_URL"), "/")
 	if cfg.AppURL != "" {
 		u, err := url.Parse(cfg.AppURL)
@@ -243,14 +249,17 @@ func loadConfig(args []string) (config, error) {
 }
 
 type app struct {
-	cfg     config
-	store   *store
-	term    *termManager
-	limit   *loginLimiter
-	tunnels *tunnelManager
-	procs   *procManager
-	metrics *metricsSampler
-	modules *moduleManager
+	cfg config
+	// Icono personalizado (APP_ICON) cargado una vez: brand.go.
+	iconOnce sync.Once
+	icon     *appIcon
+	store    *store
+	term     *termManager
+	limit    *loginLimiter
+	tunnels  *tunnelManager
+	procs    *procManager
+	metrics  *metricsSampler
+	modules  *moduleManager
 	// Tasa de registro/CIMD OAuth (oauth.go) y descargas CIMD en vuelo.
 	oauthMu      sync.Mutex
 	oauthHits    map[string][]time.Time
@@ -351,6 +360,7 @@ func runCtx(ctx context.Context, args []string) error {
 	home := defaultTermCwd()
 	trust, _ := parseProxyTrust(cfg.TrustProxy) // validado en loadConfig
 	a := &app{cfg: cfg, store: st, limit: newLoginLimiter(st, trust)}
+	_ = a.brandIcon() // valida APP_ICON ya: si es invalido, log y defecto
 	a.tunnels = newTunnelManager(st)
 	a.tunnels.ownPort = cfg.Port
 	a.tunnels.cloudflaredBin = cfg.CloudflaredBin
@@ -405,7 +415,7 @@ func runCtx(ctx context.Context, args []string) error {
 	if escucha == "" {
 		escucha = "0.0.0.0"
 	}
-	log.Printf("ThowiShell %s en http://%s (datos en %s, shell %s)", displayVersion(), net.JoinHostPort(strings.Trim(escucha, "[]"), strconv.Itoa(cfg.Port)), cfg.DataDir, resolveShell(cfg.Shell).Path)
+	log.Printf("%s %s en http://%s (datos en %s, shell %s)", a.appName(), displayVersion(), net.JoinHostPort(strings.Trim(escucha, "[]"), strconv.Itoa(cfg.Port)), cfg.DataDir, resolveShell(cfg.Shell).Path)
 	if cfg.Host == "" && !strings.HasPrefix(cfg.AppURL, "https://") {
 		log.Printf("aviso: HTTP claro en todas las interfaces (LAN): quien este en la red puede leer login/sesion; tras proxy usa HOST=127.0.0.1 y APP_URL=https://tu-dominio")
 	}
@@ -502,10 +512,14 @@ func (a *app) routes() http.Handler {
 	mux.HandleFunc("GET /assets/xterm.js", asset(terminal.VendorJS(), "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /assets/addon-fit.js", asset(terminal.FitJS(), "text/javascript; charset=utf-8"))
 	for name := range staticAssets {
+		if name == "site.webmanifest" {
+			continue // dinamico: nombre/icono de la instancia
+		}
 		mux.HandleFunc("GET /assets/"+name, serveStaticAsset(name))
 	}
-	mux.HandleFunc("GET /favicon.ico", serveStaticAsset("favicon.ico"))
-	mux.HandleFunc("GET /site.webmanifest", serveStaticAsset("site.webmanifest"))
+	mux.HandleFunc("GET /favicon.ico", a.faviconHandler)
+	mux.HandleFunc("GET /site.webmanifest", a.manifestHandler)
+	mux.HandleFunc("GET /assets/site.webmanifest", a.manifestHandler)
 	mux.HandleFunc("GET /robots.txt", robotsTxt)
 	// MCP + OAuth
 	mux.HandleFunc("POST /mcp", a.mcp)

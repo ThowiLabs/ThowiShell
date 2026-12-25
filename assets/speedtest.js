@@ -86,6 +86,7 @@ window.ThowiSpeedtest={createGauge:createGauge};
 var root=document.getElementById('speedtest');
 if(!root)return;
 var csrf=root.getAttribute('data-csrf');
+var appName=root.getAttribute('data-app-name')||'ThowiShell';
 var gauge=createGauge(root);
 var go=root.querySelector('.st-go'),center=root.querySelector('.st-center'),
 stage=root.querySelector('.st-stage'),
@@ -107,9 +108,9 @@ root.querySelectorAll('.st-mode').forEach(function(b){
 b.classList.toggle('active',b.getAttribute('data-mode')===m);});
 errEl.textContent='';
 if(m==='internet'){
-meta.leftLabel.textContent='Instancia';meta.leftVal.textContent='ThowiShell';
+meta.leftLabel.textContent='Instancia';meta.leftVal.textContent=appName;
 meta.rightLabel.textContent='Servidor';meta.rightVal.textContent='Cloudflare';
-note.textContent='Mide la salida a internet de la instancia donde corre ThowiShell, contra Cloudflare.';
+note.textContent='Mide la salida a internet de la instancia donde corre '+appName+', contra Cloudflare.';
 }else{
 meta.leftLabel.textContent='Tu conexion';meta.leftVal.textContent=clientIP;
 meta.rightLabel.textContent='Servidor';meta.rightVal.textContent=host;

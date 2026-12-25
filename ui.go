@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"html"
 	"net/http"
@@ -90,28 +91,48 @@ func (a *app) jsonLD(r *http.Request) string {
 	if n := cspNonce(r); n != "" {
 		nonce = ` nonce="` + n + `"`
 	}
-	return `<script type="application/ld+json"` + nonce + `>{"@context":"https://schema.org","@type":"SoftwareApplication",` +
-		`"name":"ThowiShell","applicationCategory":"DeveloperApplication","operatingSystem":"Linux, Windows",` +
-		`"description":"` + siteDescription + `","url":"` + a.origin(r) + `/login",` +
-		`"image":"` + a.origin(r) + assetURL("logo-512.webp") + `",` +
-		`"author":{"@type":"Organization","name":"ThowiLabs"}}</script>`
+	image := a.origin(r) + assetURL("logo-512.webp")
+	if ic := a.brandIcon(); ic != nil {
+		image = a.origin(r) + ic.url()
+	}
+	// json.Marshal escapa el nombre personalizado (comillas, etc.).
+	body, _ := json.Marshal(map[string]any{
+		"@context": "https://schema.org", "@type": "SoftwareApplication",
+		"name": a.appName(), "applicationCategory": "DeveloperApplication",
+		"operatingSystem": "Linux, Windows",
+		"description":     a.brandText(siteDescription),
+		"url":             a.origin(r) + "/login",
+		"image":           image,
+		"author":          map[string]string{"@type": "Organization", "name": "ThowiLabs"},
+	})
+	return `<script type="application/ld+json"` + nonce + `>` + string(body) + `</script>`
 }
 
 // brandSized: logo + nombre; en el sidebar el CSS lo pone en su
 // propia columna centrada y protagonista.
-func brandSized(size int) string {
+func (a *app) brandSized(size int) string {
 	px := strconv.Itoa(size)
-	return `<div class="brand"><picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
-		`<img class="brand-mark" src="` + assetURL("logo-192.png") + `" width="` + px + `" height="` + px + `" alt="ThowiShell"></picture>` +
-		`<div><strong>ThowiShell</strong><small>Terminal y MCP</small></div></div>`
+	name := html.EscapeString(a.appName())
+	img := `<picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
+		`<img class="brand-mark" src="` + assetURL("logo-192.png") + `" width="` + px + `" height="` + px + `" alt="` + name + `"></picture>`
+	if ic := a.brandIcon(); ic != nil {
+		img = `<img class="brand-mark" src="` + ic.url() + `" width="` + px + `" height="` + px + `" alt="` + name + `">`
+	}
+	return `<div class="brand">` + img +
+		`<div><strong>` + name + `</strong><small>Terminal y MCP</small></div></div>`
 }
 
 // loginBrandHTML: columna protagonista del login y de las paginas
 // publicas/autorizacion: logo grande centrado sobre degradado.
-func loginBrandHTML() string {
-	return `<div class="login-brand"><picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
-		`<img src="` + assetURL("logo-192.png") + `" width="168" height="168" alt="ThowiShell"></picture>` +
-		`<strong>ThowiShell</strong><small>Terminal y MCP</small></div>`
+func (a *app) loginBrandHTML() string {
+	name := html.EscapeString(a.appName())
+	img := `<picture><source type="image/webp" srcset="` + assetURL("logo-512.webp") + `">` +
+		`<img src="` + assetURL("logo-192.png") + `" width="168" height="168" alt="` + name + `"></picture>`
+	if ic := a.brandIcon(); ic != nil {
+		img = `<img src="` + ic.url() + `" width="168" height="168" alt="` + name + `">`
+	}
+	return `<div class="login-brand">` + img +
+		`<strong>` + name + `</strong><small>Terminal y MCP</small></div>`
 }
 
 // publicPage: tarjeta centrada tipo login para paginas sin sesion y
@@ -122,7 +143,7 @@ func (a *app) renderLogin(w http.ResponseWriter, r *http.Request, next, errMsg s
 	var b strings.Builder
 	b.WriteString(a.pageHeadClass(r, "Entrar", "login-page", a.jsonLD(r)))
 	b.WriteString(`<div class="login"><button class="icon-btn theme-corner" id="themeToggle" type="button" aria-label="Cambiar tema" title="Cambiar tema">` + iconMoon + `</button>` +
-		`<div class="login-card">` + loginBrandHTML() + `<div class="login-form"><h1>Entrar</h1>`)
+		`<div class="login-card">` + a.loginBrandHTML() + `<div class="login-form"><h1>Entrar</h1>`)
 	if errMsg != "" {
 		b.WriteString(`<div class="err">` + html.EscapeString(errMsg) + `</div>`)
 	}

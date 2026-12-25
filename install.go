@@ -99,6 +99,8 @@ func parseInstallArgs(args []string) (installOptions, error) {
 	port := fs.Int("port", 0, "puerto HTTP (PORT en el .env)")
 	host := fs.String("host", "", "interfaz de escucha (HOST en el .env)")
 	appURL := fs.String("app-url", "", "URL publica fija (APP_URL en el .env)")
+	appName := fs.String("app-name", "", "nombre visible de la instancia (APP_NAME en el .env)")
+	appIcon := fs.String("app-icon", "", "ruta del icono/favicon personalizado (APP_ICON en el .env)")
 	shell := fs.String("shell", "", "shell a usar (SHELL_CMD en el .env)")
 	trust := fs.String("trust-proxy", "", "proxies confiables (TRUST_PROXY en el .env)")
 	fs.Var(envFlags{&o}, "env", "CLAVE=valor extra para el .env (repetible)")
@@ -136,6 +138,12 @@ func parseInstallArgs(args []string) (installOptions, error) {
 	}
 	if *appURL != "" {
 		named = append(named, struct{ k, v string }{"APP_URL", strings.TrimSuffix(*appURL, "/")})
+	}
+	if strings.TrimSpace(*appName) != "" {
+		named = append(named, struct{ k, v string }{"APP_NAME", sanitizeAppName(*appName)})
+	}
+	if strings.TrimSpace(*appIcon) != "" {
+		named = append(named, struct{ k, v string }{"APP_ICON", strings.TrimSpace(*appIcon)})
 	}
 	if *shell != "" {
 		named = append(named, struct{ k, v string }{"SHELL_CMD", *shell})

@@ -50,13 +50,19 @@ func renderTemplate(name string, data any) string {
 
 type headData struct {
 	Title       string
+	AppName     string // APP_NAME de la instancia (defecto ThowiShell)
 	Description string
 	Canonical   string
 	URL         string
 	OGImage     string
-	BodyClass   string
-	ThemeInit   template.HTML
-	Extra       template.HTML
+	// Icono personalizado (APP_ICON): si hay, un solo link de
+	// favicon a /favicon.ico?v=<hash> con su tipo real.
+	CustomIcon bool
+	IconURL    string
+	IconType   string
+	BodyClass  string
+	ThemeInit  template.HTML
+	Extra      template.HTML
 }
 
 func (a *app) pageHead(r *http.Request, title string, extra ...string) string {
@@ -71,6 +77,7 @@ func (a *app) pageHeadClass(r *http.Request, title, class string, extra ...strin
 	if desc == "" {
 		desc = siteDescription
 	}
+	desc = a.brandText(desc)
 	origin := a.origin(r)
 	canonical := ""
 	if r.URL.Path == "/login" || r.URL.Path == "/" {
@@ -92,12 +99,20 @@ func (a *app) pageHeadClass(r *http.Request, title, class string, extra ...strin
 		theme = strings.Replace(theme, "<script>",
 			`<script nonce="`+nonce+`">`, 1)
 	}
-	return renderTemplate("layout", headData{
-		Title: title, Description: desc, Canonical: canonical,
-		URL: origin + ogPath, OGImage: origin + assetURL("logo-512.webp"),
+	ogImage := origin + assetURL("logo-512.webp")
+	hd := headData{
+		Title: title, AppName: a.appName(), Description: desc, Canonical: canonical,
+		URL: origin + ogPath, OGImage: ogImage,
 		BodyClass: class, ThemeInit: template.HTML(theme),
 		Extra: template.HTML(strings.Join(extra, "")),
-	})
+	}
+	if ic := a.brandIcon(); ic != nil {
+		hd.CustomIcon = true
+		hd.IconURL = ic.url()
+		hd.IconType = ic.ctype
+		hd.OGImage = origin + ic.url()
+	}
+	return renderTemplate("layout", hd)
 }
 
 type navItem struct {
@@ -134,7 +149,8 @@ func (a *app) nav(r *http.Request) string {
 		}
 	}
 	sidebar := renderTemplate("sidebar", map[string]any{
-		"Brand": template.HTML(brandSized(120)), "Items": items,
+		"Brand": template.HTML(a.brandSized(120)), "Items": items,
+		"AppName": a.appName(),
 		"Version": displayVersion(), "Title": title,
 		"User":       user,
 		"IconUser":   template.HTML(iconUser),
@@ -156,7 +172,7 @@ func confirmDialogHTML(csrf string) string {
 func (a *app) publicPage(r *http.Request, title, inner string) string {
 	return a.pageHeadClass(r, title, "login-page") +
 		renderTemplate("public", map[string]any{
-			"Brand":    template.HTML(loginBrandHTML()),
+			"Brand":    template.HTML(a.loginBrandHTML()),
 			"Inner":    template.HTML(inner),
 			"IconMoon": template.HTML(iconMoon),
 		}) + appJSTag() + `</body></html>`

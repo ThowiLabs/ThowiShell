@@ -36,7 +36,7 @@ func (a *app) protectedResource(w http.ResponseWriter, r *http.Request) {
 		"authorization_servers":    []string{origin},
 		"scopes_supported":         []string{"root"},
 		"bearer_methods_supported": []string{"header"},
-		"resource_name":            "ThowiShell",
+		"resource_name":            a.appName(),
 	})
 }
 

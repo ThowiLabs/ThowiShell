@@ -233,3 +233,97 @@ INSERT INTO oauth_tokens VALUES('` + hashToken("token-viejo") + `','access','cli
 		t.Fatal("el token de la BD vieja debe seguir valido tras migrar")
 	}
 }
+
+func TestNotaConexion(t *testing.T) {
+	note, ok := parseNote("  cuenta del trabajo, pruebas  ")
+	if !ok || note != "cuenta del trabajo, pruebas" {
+		t.Fatalf("parseNote: %q %v", note, ok)
+	}
+	if _, ok := parseNote(strings.Repeat("x", 81)); ok {
+		t.Fatal("nota larga debe fallar")
+	}
+	if got := decodeNote(`["trabajo","pruebas"]`); got != "trabajo, pruebas" {
+		t.Fatalf("nota vieja JSON: %q", got)
+	}
+	a, srv := testApp(t)
+	c := loginClient(t, srv)
+	clientID := registerClient(t, srv, "Muse")
+	if access, _, _ := authorizeFlow(t, srv, c, clientID, "Mi Muse"); access == "" {
+		t.Fatal("autorizar")
+	}
+	resp, _ := c.Get(srv.URL + "/connections")
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	csrf := extractCSRF(string(body))
+	resp, _ = c.PostForm(srv.URL+"/connections/rename", url.Values{"_csrf": {csrf}, "client_id": {clientID}, "name": {"Mi Muse"}, "note": {"cuenta del trabajo"}})
+	resp.Body.Close()
+	conns := a.listConnections()
+	if len(conns) != 1 || conns[0].Note != "cuenta del trabajo" {
+		t.Fatalf("nota guardada: %+v", conns)
+	}
+	resp, _ = c.Get(srv.URL + "/connections?note=inexistente")
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), "Mi Muse") {
+		t.Fatal("chip de nota debe mostrarse sin filtrar")
+	}
+	if strings.Contains(string(body), "/connections?note=") {
+		t.Fatal("chip de nota no debe ser enlace de filtro")
+	}
+}
+
+func TestAutorizarConNotaYChipJuntoAlNombre(t *testing.T) {
+	_, srv := testApp(t)
+	c := loginClient(t, srv)
+	clientID := registerClient(t, srv, "ClienteNota")
+	verifier := "verificador-de-prueba-0123456789-abcdefghij"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	authURL := srv.URL + "/oauth/authorize?" + url.Values{
+		"client_id": {clientID}, "redirect_uri": {"http://127.0.0.1:9999/callback"},
+		"response_type": {"code"}, "code_challenge": {challenge},
+		"code_challenge_method": {"S256"}, "state": {"xyz"}, "scope": {"root"},
+	}.Encode()
+	resp, err := c.Get(authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(body), `name="connection_note"`) || !strings.Contains(string(body), "Nota (opcional)") {
+		t.Fatal("autorizar debe pedir nota opcional")
+	}
+	if strings.Contains(string(body), "Etiquetas") {
+		t.Fatal("autorizar no debe hablar de etiquetas")
+	}
+	noFollow := &http.Client{Jar: c.Jar, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err = noFollow.PostForm(srv.URL+"/oauth/authorize", url.Values{
+		"client_id": {clientID}, "redirect_uri": {"http://127.0.0.1:9999/callback"},
+		"response_type": {"code"}, "code_challenge": {challenge},
+		"code_challenge_method": {"S256"}, "state": {"xyz"}, "scope": {"root"},
+		"decision": {"allow"}, "_csrf": {extractCSRF(string(body))},
+		"connection_name": {"Cliente con nota"}, "connection_note": {"cuenta del trabajo"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("autorizar con nota: status %d", resp.StatusCode)
+	}
+	resp, err = c.Get(srv.URL + "/connections")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	html := string(body)
+	if !strings.Contains(html, `Cliente con nota<span class="note-chip"><span class="chip">cuenta del trabajo</span></span>`) {
+		t.Fatal("la nota debe salir junto al nombre como chip, no abajo")
+	}
+	if strings.Contains(html, "/connections?note=") || strings.Contains(html, "/connections?tag=") || strings.Contains(html, "tag-filter") {
+		t.Fatal("la nota es solo visual: sin enlace ni filtro")
+	}
+}

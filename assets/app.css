@@ -446,3 +446,6 @@ button.skill-file-open{background:none;border:0;padding:0;color:inherit;font:inh
 #skill-file-edit[hidden]{display:none}
 #skill-file-edit label:last-child{display:flex;flex-direction:column;flex:1;min-height:0;margin-bottom:0}
 #modal-skill-archivo .skill-editor{flex:1;min-height:0;resize:none}
+.chip{display:inline-flex;align-items:center;padding:4px 12px;border-radius:100px;border:1px solid var(--outline-variant);background:var(--surface-container-high);color:var(--on-surface-variant);font-size:12px;font-weight:600;text-decoration:none}
+.note-chip{display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:8px;vertical-align:super;transform:translateY(-2px)}
+.note-chip .chip{padding:1px 8px;font-size:10px;line-height:1.5}

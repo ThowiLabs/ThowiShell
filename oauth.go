@@ -204,6 +204,7 @@ type oauthClient struct {
 	ID         string
 	Name       string
 	ConnName   string // nombre de la conexion puesto por el usuario
+	Note       string // nota opcional puesta al autorizar
 	Authorized int64
 	URIs       []string
 }
@@ -211,8 +212,8 @@ type oauthClient struct {
 func (a *app) loadClient(id string) (oauthClient, bool) {
 	var c oauthClient
 	var uris string
-	err := a.store.db.QueryRow(`SELECT client_id,COALESCE(name,''),conn_name,authorized,redirect_uris FROM oauth_clients WHERE client_id=?`, id).
-		Scan(&c.ID, &c.Name, &c.ConnName, &c.Authorized, &uris)
+	err := a.store.db.QueryRow(`SELECT client_id,COALESCE(name,''),conn_name,COALESCE(note,''),authorized,redirect_uris FROM oauth_clients WHERE client_id=?`, id).
+		Scan(&c.ID, &c.Name, &c.ConnName, &c.Note, &c.Authorized, &uris)
 	if err != nil {
 		return c, false
 	}
@@ -461,6 +462,13 @@ func (a *app) renderAuthorize(w http.ResponseWriter, r *http.Request, client oau
 			connName = client.Name
 		}
 	}
+	noteValue := values.Get("connection_note")
+	if noteValue == "" {
+		noteValue = values.Get("connection_tags") // formularios viejos
+	}
+	if noteValue == "" && errMsg == "" {
+		noteValue = decodeNote(client.Note)
+	}
 	hidden := ""
 	for _, k := range []string{"client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope", "resource"} {
 		hidden += `<input type="hidden" name="` + k + `" value="` + html.EscapeString(values.Get(k)) + `">`
@@ -481,6 +489,8 @@ func (a *app) renderAuthorize(w http.ResponseWriter, r *http.Request, client oau
 			`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
 			`<label>Nombre de la conexion</label>`+
 			`<input name="connection_name" value="`+html.EscapeString(connName)+`" placeholder="Ej. Muse en mi PC" maxlength="80" required autofocus>`+
+			`<label>Nota (opcional)</label>`+
+			`<input name="connection_note" value="`+html.EscapeString(noteValue)+`" placeholder="Ej. cuenta del trabajo" maxlength="80">`+
 			`<button class="btn" name="decision" value="allow" type="submit" style="width:100%;justify-content:center;margin-bottom:10px">`+iconCheck+`Autorizar</button>`+
 			`<button class="btn ghost" name="decision" value="deny" type="submit" style="width:100%;justify-content:center" formnovalidate>`+iconX+`Denegar</button>`+
 			`</form>`)
@@ -528,6 +538,16 @@ func (a *app) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 			"Ponle un nombre a la conexion (maximo 80 caracteres).", http.StatusBadRequest)
 		return
 	}
+	noteRaw := r.Form.Get("connection_note")
+	if _, present := r.Form["connection_note"]; !present {
+		noteRaw = r.Form.Get("connection_tags")
+	}
+	note, ok := parseNote(noteRaw)
+	if !ok {
+		a.renderAuthorize(w, r, client, r.Form,
+			"Nota invalida: maximo 80 caracteres.", http.StatusBadRequest)
+		return
+	}
 	// Marcar autorizado y emitir el codigo en una transaccion: una
 	// revocacion concurrente no puede dejar codigo vivo de una
 	// conexion ya revocada (o revoca despues y lo borra, o el
@@ -539,8 +559,8 @@ func (a *app) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE oauth_clients SET conn_name=?, authorized=? WHERE client_id=?`,
-		connName, time.Now().Unix(), client.ID)
+	res, err := tx.Exec(`UPDATE oauth_clients SET conn_name=?, note=?, authorized=? WHERE client_id=?`,
+		connName, note, time.Now().Unix(), client.ID)
 	if err != nil {
 		http.Error(w, "error interno", http.StatusInternalServerError)
 		return

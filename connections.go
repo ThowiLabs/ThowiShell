@@ -8,6 +8,7 @@ package main
 // vuelve a conectar, pase otra vez por la autorizacion con nombre).
 
 import (
+	"encoding/json"
 	"html"
 	"net/http"
 	"strconv"
@@ -32,12 +33,36 @@ type oauthConnection struct {
 	ClientName string // nombre original del cliente registrado
 	Authorized int64
 	LastUsed   int64
-	Active     bool // algun token (access o refresh) vigente
+	Active     bool   // algun token (access o refresh) vigente
+	Note       string // nota opcional, se muestra como chip junto al nombre
+}
+
+const connNoteMax = 80
+
+// parseNote: nota opcional unica de la conexion. Se muestra como
+// chip junto al nombre en Conexiones, pero no es una etiqueta:
+// es un solo texto libre (con comas si el usuario quiere).
+func parseNote(raw string) (string, bool) {
+	note := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(note) > connNoteMax || strings.ContainsAny(note, "<>") {
+		return "", false
+	}
+	return note, true
+}
+
+// decodeNote lee la nota guardada; las filas de la version anterior
+// guardaban etiquetas como JSON (["a","b"]) y se unen en una nota.
+func decodeNote(raw string) string {
+	var old []string
+	if json.Unmarshal([]byte(raw), &old) == nil {
+		return strings.Join(old, ", ")
+	}
+	return strings.TrimSpace(raw)
 }
 
 func (a *app) listConnections() []oauthConnection {
 	rows, err := a.store.db.Query(`
-		SELECT c.client_id, c.conn_name, COALESCE(c.name,''), c.authorized,
+		SELECT c.client_id, c.conn_name, COALESCE(c.name,''), c.authorized, COALESCE(c.note,''),
 			COALESCE((SELECT MAX(last_used) FROM oauth_tokens t
 				WHERE t.client_id=c.client_id AND t.kind='access'),0),
 			EXISTS(SELECT 1 FROM oauth_tokens t
@@ -52,10 +77,12 @@ func (a *app) listConnections() []oauthConnection {
 	for rows.Next() {
 		var c oauthConnection
 		var active int
-		if err := rows.Scan(&c.ClientID, &c.Name, &c.ClientName, &c.Authorized, &c.LastUsed, &active); err != nil {
+		var noteRaw string
+		if err := rows.Scan(&c.ClientID, &c.Name, &c.ClientName, &c.Authorized, &noteRaw, &c.LastUsed, &active); err != nil {
 			return out
 		}
 		c.Active = active > 0
+		c.Note = decodeNote(noteRaw)
 		if c.Name == "" {
 			c.Name = c.ClientName
 		}
@@ -75,12 +102,12 @@ func fmtFecha(unix int64) string {
 }
 
 func (a *app) connectionsPage(w http.ResponseWriter, r *http.Request) {
-	a.renderConnections(w, r, "", "", "", http.StatusOK)
+	a.renderConnections(w, r, "", "", "", "", http.StatusOK)
 }
 
 // renderConnections: errMsg/openClient/openName reabren el modal de
 // renombrar con el error y el valor conservado tras un envio invalido.
-func (a *app) renderConnections(w http.ResponseWriter, r *http.Request, errMsg, openClient, openName string, status int) {
+func (a *app) renderConnections(w http.ResponseWriter, r *http.Request, errMsg, openClient, openName, openNote string, status int) {
 	conns := a.listConnections()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	var b strings.Builder
@@ -103,7 +130,11 @@ func (a *app) renderConnections(w http.ResponseWriter, r *http.Request, errMsg, 
 				cliente = "—"
 			}
 			modalID := "modal-conn-" + strconv.Itoa(i)
-			b.WriteString(`<tr><td>` + html.EscapeString(c.Name) + `</td><td>` +
+			chip := ""
+			if c.Note != "" {
+				chip = `<span class="note-chip"><span class="chip">` + html.EscapeString(c.Note) + `</span></span>`
+			}
+			b.WriteString(`<tr><td>` + html.EscapeString(c.Name) + chip + `</td><td>` +
 				html.EscapeString(cliente) + `</td><td>` + fmtFecha(c.Authorized) +
 				`</td><td>` + fmtFecha(c.LastUsed) + `</td><td>` + estado + `</td>` +
 				`<td style="text-align:right;white-space:nowrap">` +
@@ -119,16 +150,19 @@ func (a *app) renderConnections(w http.ResponseWriter, r *http.Request, errMsg, 
 				` data-confirm-label="Eliminar">` + iconTrash + `</button></td></tr>`)
 			// Modal de renombrar: formulario solo tras boton, nunca inline.
 			value := c.Name
+			noteValue := c.Note
 			open := false
 			if openClient == c.ClientID {
-				value, open = openName, true
+				value, noteValue, open = openName, openNote, true
 			}
-			b.WriteString(modalHTML(modalID, "Editar nombre", open,
+			b.WriteString(modalHTML(modalID, "Editar conexion", open,
 				`<form method="post" action="/connections/rename">`+
 					`<input type="hidden" name="_csrf" value="`+a.csrfToken(r)+`">`+
 					`<input type="hidden" name="client_id" value="`+html.EscapeString(c.ClientID)+`">`+
 					`<label>Nombre de la conexion</label>`+
 					`<input name="name" value="`+html.EscapeString(value)+`" maxlength="80" required>`+
+					`<label>Nota (opcional)</label>`+
+					`<input name="note" value="`+html.EscapeString(noteValue)+`" placeholder="Ej. cuenta del trabajo" maxlength="80">`+
 					`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
 					`<button class="btn" type="submit">`+iconCheck+`Guardar</button></div></form>`))
 		}
@@ -142,11 +176,20 @@ func (a *app) renderConnections(w http.ResponseWriter, r *http.Request, errMsg, 
 func (a *app) renameConnection(w http.ResponseWriter, r *http.Request) {
 	clientID := r.FormValue("client_id")
 	name := strings.TrimSpace(r.FormValue("name"))
+	noteRaw := r.FormValue("note")
+	if _, present := r.Form["note"]; !present {
+		noteRaw = r.FormValue("tags") // formularios viejos
+	}
+	note, ok := parseNote(noteRaw)
 	if !validConnName(name) {
-		a.renderConnections(w, r, "El nombre no puede estar vacio ni pasar de 80 caracteres.", clientID, name, http.StatusBadRequest)
+		a.renderConnections(w, r, "El nombre no puede estar vacio ni pasar de 80 caracteres.", clientID, name, noteRaw, http.StatusBadRequest)
 		return
 	}
-	_, _ = a.store.db.Exec(`UPDATE oauth_clients SET conn_name=? WHERE client_id=? AND authorized>0`, name, clientID)
+	if !ok {
+		a.renderConnections(w, r, "Nota invalida: maximo 80 caracteres.", clientID, name, noteRaw, http.StatusBadRequest)
+		return
+	}
+	_, _ = a.store.db.Exec(`UPDATE oauth_clients SET conn_name=?, note=? WHERE client_id=? AND authorized>0`, name, note, clientID)
 	http.Redirect(w, r, "/connections", http.StatusSeeOther)
 }
 

@@ -181,6 +181,12 @@ func (a *app) toolDeModuloValida(st *moduleState, t api.Tool) bool {
 }
 
 func (a *app) callModuleTool(name string, raw json.RawMessage) (string, bool, bool) {
+	return a.callModuleToolAs(name, raw, "")
+}
+
+// callModuleToolAs despacha pasando solo el client_id de la conexion
+// que llama (api.CallContext): nunca su nombre ni su nota privados.
+func (a *app) callModuleToolAs(name string, raw json.RawMessage, clientID string) (string, bool, bool) {
 	for _, st := range a.modules.active() {
 		for _, t := range st.mod.Tools() {
 			if !a.toolDeModuloValida(st, t) {
@@ -189,6 +195,9 @@ func (a *app) callModuleTool(name string, raw json.RawMessage) (string, bool, bo
 			if t.Name == name {
 				text, isErr := func() (string, bool) {
 					defer func() { _ = recover() }()
+					if t.CallWithContext != nil {
+						return t.CallWithContext(api.CallContext{ClientID: clientID}, raw)
+					}
 					return t.Call(raw)
 				}()
 				return text, isErr, true
@@ -383,6 +392,26 @@ func (c moduleCore) ConfigValue(name string) string {
 	}
 	return ""
 }
+
+// ConnectionLabel es la etiqueta privada de una conexion para el
+// panel de un modulo (api.ConnectionLabeler): nombre y nota que el
+// usuario puso a la conexion OAuth, o el nombre de un token
+// estatico (token:<id>). Solo panel: nunca sale por MCP.
+func (c moduleCore) ConnectionLabel(clientID string) (string, string, bool) {
+	if id, ok := strings.CutPrefix(clientID, "token:"); ok {
+		var name string
+		err := c.app.store.db.QueryRow(`SELECT name FROM mcp_tokens WHERE id=?`, id).Scan(&name)
+		return name, "", err == nil
+	}
+	var name, note string
+	err := c.app.store.db.QueryRow(`SELECT conn_name,COALESCE(note,'') FROM oauth_clients
+		WHERE client_id=?`, clientID).Scan(&name, &note)
+	if err != nil {
+		return "", "", false
+	}
+	return name, decodeNote(note), true
+}
+
 func (c moduleCore) Logf(format string, args ...any) {
 	log.Printf("modulo %s: %s", c.id, fmt.Sprintf(format, args...))
 }

@@ -482,6 +482,48 @@ claro y oscuro.
   Material generica; sin cambios cierra directo.
   Crear/renombrar/subir/importar solo con boton + modal a todo el
   ancho; la vista Markdown va en recuadro con scroll propio.
+- Salas: explorador a todo el ancho con tarjetas de altura fija
+  (descripcion truncada, contador de preguntas para el usuario) y
+  crear solo con boton **Nueva sala** + modal a todo el ancho. Cada
+  sala tiene paginas especiales **Chat** / **Memoria** / **Ajustes**
+  (sin pestanas; el chat es estilo Muse, sin caja contenedora,
+  burbujas suaves a todo el ancho, compositor pildora centrado y
+  cabecera compacta en una sola fila con avatar chico, titulo y
+  subtitulo en la misma linea y acciones con icono integradas
+  —estado, preguntas, pausa, vaciar, **Memoria**, ajustes— sin
+  segunda barra; separadores de dia y los mensajes pueden
+  adjuntar/referenciar una nota de memoria con tarjeta enlazada):
+  en Chat,
+  participantes con nombre declarado + nombre/nota privados de la
+  conexion + `client_id` (solo panel; por MCP nunca sale la etiqueta
+  privada), mensajes como texto plano escapado (nunca HTML del
+  agente, tambien al pintarlos en vivo con textContent),
+  responder/borrar/vaciar (confirmacion Material), pausar/reanudar,
+  filtro de preguntas para mi y composer inline (excepcion del chat,
+  sin casilla de pregunta ni selector de destinatario: se escribe
+  `@` y el panel sugiere participantes en tiempo real sobre el
+  compositor —Tab/Enter/clic eligen sin enviar, flechas mueven, Esc
+  cierra—; la mencion `@nombre` queda visible y ese es el
+  destinatario, `@todos` o sin `@` es para todos, y un `@` que no
+  coincide con nadie es texto normal). Una sola barra de scroll en
+  el chat: la de la pagina; la lista de mensajes fluye con el
+  documento (sin scroll interno ni altura fija), la cabecera queda
+  sticky bajo la topbar y el compositor sticky abajo, con pildora
+  de nuevos mensajes si estas arriba; en Memoria, tarjetas de
+  clave con filtro por prefijo, nueva clave con boton + modal, y
+  detalle Ver/Editar estilo GitHub con aviso Material si se sale con
+  cambios sin guardar y conflicto de version mostrando la actual y
+  la tuya; en Ajustes, descripcion y ruta del proyecto, vaciar el
+  chat con la retencion vigente, exportar la memoria como Markdown,
+  archivar y borrar con confirmacion. El chat no recarga por
+  mensaje: enviar/borrar/vaciar/pausar por AJAX (con burbuja
+  optimista) y novedades por SSE con delta por cursor seq
+  despertado tras cada escritura, con sondeo ligero del mismo
+  delta como respaldo si un proxy bufferiza; Memoria/Ajustes
+  sondean el estado cada 3 s si la pestana es visible. Retencion:
+  ultimos 500 mensajes, poda al publicar y al arrancar, preguntas
+  pendientes a salvo de la poda. CSS/JS propios del modulo
+  (`rooms.css`/`rooms.js`, solo tokens del kit).
 - Telegram: tarjetas **Bot** (token guardado como secreto, nunca
   visible; nombre del bot confirmado con getMe), **Chat
   emparejado** (badge Emparejado, codigo `/pair 123456` en bloque

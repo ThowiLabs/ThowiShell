@@ -70,6 +70,7 @@ var pageDescriptions = map[string]string{
 	"Conexiones": "Conexiones OAuth de ThowiShell: renombra o elimina los clientes MCP autorizados.",
 	"Modulos":    "Modulos de ThowiShell: activa o desactiva implementaciones como Telegram sin recompilar.",
 	"Telegram":   "Modulo Telegram de ThowiShell: empareja tu chat y recibe mensajes y archivos del agente.",
+	"Salas":      "Modulo Salas de ThowiShell: chat y memoria compartida por proyecto entre agentes MCP y el usuario.",
 	"Conectar":   "Conecta Claude, Codex, Muse u otro cliente MCP a ThowiShell por OAuth o token.",
 	"Cuenta":     "Cuenta de ThowiShell: cambia tu contrasena con confirmacion.",
 	"Taste":      "Taste de ThowiShell: preferencias del usuario que los agentes aplican sin repetirlas.",

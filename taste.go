@@ -458,6 +458,24 @@ func (s *store) bearerIdentity(tok string) string {
 	return ""
 }
 
+// bearerClientID: identificador publico de la conexion que llama,
+// para las herramientas de modulo (api.CallContext). OAuth: su
+// client_id. Token Bearer estatico: "token:<id>". Nunca el nombre
+// ni la nota privados de la conexion.
+func (s *store) bearerClientID(tok string) string {
+	h := hashToken(tok)
+	var clientID string
+	if err := s.db.QueryRow(`SELECT client_id FROM oauth_tokens
+		WHERE token_hash=? AND kind='access'`, h).Scan(&clientID); err == nil && clientID != "" {
+		return clientID
+	}
+	var id int64
+	if err := s.db.QueryRow(`SELECT id FROM mcp_tokens WHERE token_hash=?`, h).Scan(&id); err == nil {
+		return "token:" + strconv.FormatInt(id, 10)
+	}
+	return "token"
+}
+
 // --- Panel ---
 
 func (a *app) tastePage(w http.ResponseWriter, r *http.Request) {

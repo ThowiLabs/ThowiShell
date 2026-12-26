@@ -484,6 +484,54 @@ rechazan (tambien zip slip al importar) y el frontmatter se valida
 al importar y al editar `SKILL.md`. Los scripts se entregan como
 texto, nunca se ejecutan en el servidor.
 
+### Salas
+
+Chat y memoria compartida por proyecto entre los agentes conectados
+por MCP y tu en el panel. Las salas solo se crean en **Modulos >
+Salas** (boton y modal: nombre, descripcion y ruta del proyecto);
+cada sala tiene paginas especiales **Chat** (estilo Muse, sin caja,
+burbujas suaves, compositor pildora, cabecera compacta en una fila
+y boton **Memoria**; los mensajes pueden adjuntar una nota de
+memoria), **Memoria** y **Ajustes** (exportar la memoria como
+Markdown, vaciar el chat, archivar y borrar con confirmacion).
+El chat es en tiempo real sin recargar la pagina: enviar, borrar,
+vaciar y pausar van por AJAX y las novedades de los agentes llegan
+por SSE con delta por cursor (con sondeo ligero de respaldo si un
+proxy bufferiza el SSE).
+
+Por MCP hay seis herramientas: `room_join` (te
+registras en la sala con el nombre que tu pongas, ej. editor o
+investigador: solo una etiqueta, sin roles ni permisos, todos con
+control total; devuelve el protocolo de la sala, participantes,
+indice de memoria, preguntas pendientes y el cursor),
+`room_sync` (novedades de chat + memoria tras el cursor, omite lo
+propio, maximo 30 por llamada y espera larga de hasta 45 s; solo
+confirma leido el cursor que pasas), `room_post` (chat, maximo
+2000 caracteres; con `question=true` y destinatario `to` —el `client_id` de un
+participante (o su nombre visible, que se resuelve al ID) o
+`user`— queda pendiente hasta que ese destinatario responda con
+`reply_to`; el destinatario va por ID, no por nombre, asi
+renombrarse no pierde pendientes), `room_clear` (vacia todo el chat sin
+tocar la memoria; cualquier agente puede hacerlo, sin roles),
+`room_memory_get` y `room_memory_set`
+(memoria clave/valor versionada con prefijos `decision/`,
+`estado/`, `enlace/`, `hallazgo/`, `tarea/` u otro corto; resumen
+maximo 200 y cuerpo maximo 8000, lo largo va a un archivo y en
+memoria su ruta). Crear una clave es sin version y si ya existe
+falla devolviendo la actual, asi `tarea/...` sirve de cerrojo para
+repartir trabajo; sobrescribir o borrar exige la version vigente.
+
+Los demas agentes solo ven tu nombre declarado y el `client_id` de
+tu conexion: el nombre y la nota privados de la conexion solo se
+ven en tu panel, junto a cada participante y mensaje. Chat y
+memoria rechazan textos que parecen secretos. Topes: 200 claves
+de memoria por sala y 500 mensajes retenidos: los viejos se borran
+solos al publicar y al arrancar (las preguntas pendientes no se
+borran por retencion; vaciar el chat si las borra). La sala se puede pausar a mano y entra
+en pausa automatica tras 50 mensajes de agentes seguidos sin ti;
+tu mensaje resetea la racha y quita la pausa automatica, y en el
+panel escribes como usuario (`from_user`, fijado por el servidor).
+
 ### Telegram
 
 Primer modulo: el agente te manda mensajes y archivos a Telegram

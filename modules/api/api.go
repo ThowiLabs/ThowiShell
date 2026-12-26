@@ -48,6 +48,20 @@ type Tool struct {
 	// Call ejecuta la herramienta: texto de salida y si es error,
 	// igual que las herramientas del nucleo.
 	Call func(args json.RawMessage) (string, bool)
+	// CallWithContext es Call recibiendo ademas la identidad de la
+	// conexion que llama (solo su client_id). Si esta definido, el
+	// nucleo lo usa en vez de Call. Los modulos que no lo necesitan
+	// siguen con Call sin cambios.
+	CallWithContext func(ctx CallContext, args json.RawMessage) (string, bool)
+}
+
+// CallContext es la identidad de la conexion MCP que llama a una
+// herramienta de modulo. Solo lleva el client_id (OAuth) o
+// "token:<id>" para un token Bearer estatico: el nombre y la nota
+// privados de la conexion nunca viajan aqui, para que ningun modulo
+// pueda filtrarlos a otros clientes MCP.
+type CallContext struct {
+	ClientID string
 }
 
 // Route es una ruta HTTP del modulo. Las rutas viven bajo
@@ -109,6 +123,15 @@ type CapabilityProvider interface {
 // nucleo decide la lista permitida y devuelve "" para el resto.
 type ConfigValuer interface {
 	ConfigValue(name string) string
+}
+
+// ConnectionLabeler es opcional: etiqueta privada de una conexion
+// (nombre y nota puestos por el usuario) SOLO para el panel. El
+// nucleo la ofrece a los modulos que la pidan con type assertion;
+// nunca debe salir en una respuesta MCP, donde los demas clientes
+// solo ven el client_id.
+type ConnectionLabeler interface {
+	ConnectionLabel(clientID string) (name, note string, found bool)
 }
 
 // Statuser es opcional: estado corto para la pagina Modulos

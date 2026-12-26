@@ -23,3 +23,4 @@ Preferencias del usuario para este proyecto. ThowiShell las entrega a los agente
 - [2026-12-25] Ver/editar unificado estilo GitHub con pestanas Visualizar/Editar y confirmacion Material si cierra con cambios sin guardar (via Muse yahircuentadehost)
 - [2026-12-25] Tarjetas de altura fija con descripcion truncada para diseno uniforme (via Muse yahircuentadehost)
 - [2026-12-25] Botones de accion solo icono con tooltip, sin texto como Zip (via Muse yahircuentadehost)
+- [2026-12-26] Chat sin cajas contenedoras: mensajes a todo el ancho, columna centrada alineada con compositor en pildora abajo, controles minimos con iconos (via Muse)

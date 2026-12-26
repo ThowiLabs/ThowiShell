@@ -89,7 +89,8 @@ func (a *app) mcp(w http.ResponseWriter, r *http.Request) {
 			rpcError(w, req.ID, -32602, "invalid params")
 			return
 		}
-		content, isErr := a.callToolAs(p.Name, p.Arguments, a.store.bearerIdentity(tok))
+		content, isErr := a.callToolAsClient(p.Name, p.Arguments,
+			a.store.bearerIdentity(tok), a.store.bearerClientID(tok))
 		res := map[string]any{"content": content, "isError": isErr}
 		if alerts := a.guardianAlerts(); len(alerts) > 0 {
 			res["guardian"] = alerts
@@ -233,7 +234,15 @@ func (a *app) mcpInstructions() string {
 // callToolAs anade el aviso del guardian al final de TODA salida de
 // herramienta cuando un recurso pasa su umbral; sin avisos, nada.
 func (a *app) callToolAs(name string, raw json.RawMessage, origin string) ([]map[string]any, bool) {
-	content, isErr := a.callToolInner(name, raw, origin)
+	return a.callToolAsClient(name, raw, origin, "")
+}
+
+// callToolAsClient anade el client_id de la conexion que llama para
+// las herramientas de modulo que lo piden (api.CallContext). El
+// origen (nombre privado de la conexion) solo lo usa taste_learn
+// como hasta ahora; a los modulos nunca les llega.
+func (a *app) callToolAsClient(name string, raw json.RawMessage, origin, clientID string) ([]map[string]any, bool) {
+	content, isErr := a.callToolInnerAs(name, raw, origin, clientID)
 	if alerts := a.guardianAlerts(); len(alerts) > 0 {
 		content = append(content, textBlock(guardianText(alerts))...)
 	}
@@ -241,6 +250,10 @@ func (a *app) callToolAs(name string, raw json.RawMessage, origin string) ([]map
 }
 
 func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]map[string]any, bool) {
+	return a.callToolInnerAs(name, raw, origin, "")
+}
+
+func (a *app) callToolInnerAs(name string, raw json.RawMessage, origin, clientID string) ([]map[string]any, bool) {
 	text := func(t string, isErr bool) ([]map[string]any, bool) { return textBlock(t), isErr }
 	switch name {
 	case "shell":
@@ -432,7 +445,7 @@ func (a *app) callToolInner(name string, raw json.RawMessage, origin string) ([]
 		a.tm().stop(args.ID, false)
 		return text(fmt.Sprintf("tunel %d detenido", args.ID), false)
 	default:
-		if out, isErr, ok := a.callModuleTool(name, raw); ok {
+		if out, isErr, ok := a.callModuleToolAs(name, raw, clientID); ok {
 			return text(out, isErr)
 		}
 		return text("herramienta desconocida: "+name, true)

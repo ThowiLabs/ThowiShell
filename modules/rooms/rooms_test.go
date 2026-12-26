@@ -104,10 +104,10 @@ func crearSala(t *testing.T, m *module, name string) room {
 	return rm
 }
 
-func TestExactamenteSeisHerramientas(t *testing.T) {
+func TestExactamenteSieteHerramientas(t *testing.T) {
 	m := nuevoModulo(t)
 	tools := m.Tools()
-	want := []string{"room_join", "room_sync", "room_post", "room_clear", "room_memory_get", "room_memory_set"}
+	want := []string{"room_help", "room_join", "room_sync", "room_post", "room_clear", "room_memory_get", "room_memory_set"}
 	if len(tools) != len(want) {
 		t.Fatalf("herramientas: %d, quiero %d", len(tools), len(want))
 	}
@@ -185,11 +185,12 @@ func TestJoinSyncCursorYNoFiltrarConexion(t *testing.T) {
 		t.Fatalf("cursor no salto lo propio: %d <= %d", ownCursor, msgSeq)
 	}
 
-	// Solo confirma leido con after: sin after parte de lo confirmado.
+	// Visto: sync marca leido hasta el cursor entregado (incluido
+	// lo propio que salto), sin esperar otro after.
 	parts, _ := m.participants(1)
 	for _, p := range parts {
-		if p.Name == "editor" && p.LastReadSeq != msgSeq {
-			t.Fatalf("last_read editor=%d, quiero %d (solo lo confirmado con after)", p.LastReadSeq, msgSeq)
+		if p.Name == "editor" && p.LastReadSeq != ownCursor {
+			t.Fatalf("last_read editor=%d, quiero %d (visto al entregar sync)", p.LastReadSeq, ownCursor)
 		}
 	}
 	syncOut, _, _ = call(t, m, "client-editor", "room_sync",
@@ -1095,5 +1096,151 @@ func TestDestinatarioPorClientID(t *testing.T) {
 	// Mencion @ en panel resuelve al client_id, no al nombre.
 	if got := m.mentionRecipient(rm.ID, "@Rodolfo Developer ¿vale?"); got != "client-rod" {
 		t.Fatalf("mencion no resolvio a ID: %q", got)
+	}
+}
+
+// TestHuellaYVisto: la huella publica (8 hex del client_id) no
+// cambia al renombrarse ni se puede copiar usando el mismo nombre
+// desde otra conexion; room_sync marca visto hasta el cursor
+// entregado y seenInfo pinta azul solo para quien ya lo recibio.
+func TestHuellaYVisto(t *testing.T) {
+	m := nuevoModulo(t)
+	rm := crearSala(t, m, "proyecto")
+
+	fp := fingerprint("client-rod")
+	if len(fp) != 8 || fp != fingerprint("client-rod") || fp == fingerprint("client-otro") {
+		t.Fatalf("huella inestable o colisiona: %q", fp)
+	}
+	if fingerprint("user") != "" || fingerprint("") != "" {
+		t.Fatal("el usuario no debe tener huella")
+	}
+
+	join, _, raw := call(t, m, "client-rod", "room_join",
+		`{"room":"proyecto","name":"rodolfo"}`)
+	if join["you"].(map[string]any)["fingerprint"] != fp {
+		t.Fatalf("join sin huella propia: %s", raw)
+	}
+	// Otro con el mismo nombre: huella distinta.
+	join2, _, _ := call(t, m, "client-otro", "room_join",
+		`{"room":"proyecto","name":"rodolfo"}`)
+	if join2["you"].(map[string]any)["fingerprint"] == fp {
+		t.Fatal("suplantar el nombre copio la huella")
+	}
+	// Renombrarse no cambia la huella.
+	call(t, m, "client-rod", "room_join",
+		`{"room":"proyecto","name":"Rodolfo Developer"}`)
+	parts, _ := m.participants(rm.ID)
+	for _, p := range parts {
+		if p.ClientID == "client-rod" && (p.Fingerprint != fp || p.Name != "Rodolfo Developer") {
+			t.Fatalf("renombre cambio huella: %+v", p)
+		}
+	}
+
+	// Mensaje del usuario dirigido a client-rod: gris hasta que
+	// su room_sync lo recibe, azul despues aunque no responda.
+	res, err := m.postMessage(rm, "user", "user", "@Rodolfo Developer ¿va?",
+		"client-rod", true, 0, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := res.Message
+	parts, _ = m.participants(rm.ID)
+	if seen, _ := seenInfo(msg, parts); seen {
+		t.Fatal("visto antes de que el agente sincronizara")
+	}
+	call(t, m, "client-rod", "room_sync",
+		`{"room":"proyecto","name":"Rodolfo Developer","after":0}`)
+	parts, _ = m.participants(rm.ID)
+	seen, title := seenInfo(msg, parts)
+	if !seen || !strings.Contains(title, fp) {
+		t.Fatalf("sin visto tras sync: %v %q", seen, title)
+	}
+	if html := ticksHTML(msg, parts); !strings.Contains(html, "room-ticks-seen") {
+		t.Fatalf("palomitas no azules: %s", html)
+	}
+	// Para todos: azul si al menos uno lo vio, tooltip con quien falta.
+	broadcast := message{Seq: msg.Seq, FromUser: true}
+	seen, title = seenInfo(broadcast, parts)
+	if !seen || !strings.Contains(title, "falta") {
+		t.Fatalf("broadcast visto: %v %q", seen, title)
+	}
+	// El panel delta trae huella y last_read_seq por participante.
+	d, err := m.delta(rm, m.currentSeq(rm.ID))
+	if err != nil || len(d.Participants) != 2 {
+		t.Fatalf("delta participantes: %+v %v", d.Participants, err)
+	}
+	for _, want := range []string{"room-ticks-seen", "roomSumarNoLeidos",
+		"document.title", "roomBeep", "rooms-sound"} {
+		if !strings.Contains(string(jsRooms), want) {
+			t.Fatalf("rooms.js sin %s", want)
+		}
+	}
+	if !strings.Contains(string(cssRooms), ".room-ticks-seen") ||
+		!strings.Contains(string(cssRooms), ".room-fingerprint") {
+		t.Fatal("rooms.css sin palomitas azules ni huella")
+	}
+	for _, pp := range d.Participants {
+		if pp.Fingerprint != fingerprint(pp.ClientID) {
+			t.Fatalf("delta sin huella: %+v", pp)
+		}
+		if pp.ClientID == "client-rod" && pp.LastReadSeq < msg.Seq {
+			t.Fatalf("delta sin last_read_seq: %+v", pp)
+		}
+	}
+}
+
+// TestCabeceraCompactaMenuTresPuntos: en la cabecera solo queda lo
+// esencial (estado, preguntas, Memoria/Chat y tres puntos); lo
+// secundario (ayuda, ajustes, sonido, pausa, vaciar) va etiquetado
+// dentro del menu desplegable, en Chat, Memoria y Ajustes.
+func TestCabeceraCompactaMenuTresPuntos(t *testing.T) {
+	m := nuevoModulo(t)
+	rm := crearSala(t, m, "proyecto")
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", path, nil)
+		for _, route := range m.Routes() {
+			if route.Method == "GET" && route.Path == req.URL.Path {
+				route.Handler(rec, req)
+				return rec.Body.String()
+			}
+		}
+		t.Fatalf("ruta no encontrada: %s", path)
+		return ""
+	}
+	chat := get(fmt.Sprintf("/modules/rooms/chat?id=%d", rm.ID))
+	menu := strings.Index(chat, `class="room-menu"`)
+	if menu < 0 || !strings.Contains(chat, "data-room-menu-btn") ||
+		!strings.Contains(chat, `aria-haspopup="menu"`) {
+		t.Fatal("chat sin menu de tres puntos")
+	}
+	// Esencial visible antes del menu; secundario dentro.
+	for _, want := range []string{"room-state", "Memoria"} {
+		if i := strings.Index(chat, want); i < 0 || i > menu {
+			t.Fatalf("%q debe quedar visible antes del menu", want)
+		}
+	}
+	for _, want := range []string{"Ayuda para agentes", "Ajustes de la sala",
+		`id="room-sound-btn"`, "Sonido", `id="room-sound-state"`,
+		`id="room-pause-btn"`, "Pausar sala", "Vaciar chat",
+		`data-confirm-action="/modules/rooms/chat/clear`} {
+		if i := strings.Index(chat, want); i < menu {
+			t.Fatalf("%q debe ir dentro del menu", want)
+		}
+	}
+	// Memoria y Ajustes: Chat visible, resto en el menu.
+	for _, pagina := range []string{"memory", "settings"} {
+		html := get(fmt.Sprintf("/modules/rooms/%s?id=%d", pagina, rm.ID))
+		if !strings.Contains(html, "data-room-menu-btn") ||
+			!strings.Contains(html, "Ayuda para agentes") {
+			t.Fatalf("%s sin menu de tres puntos con ayuda", pagina)
+		}
+	}
+	// CSS/JS: cabecera de 40px, menu flotante y cierre con Esc.
+	if !strings.Contains(string(cssRooms), "min-height:40px") ||
+		!strings.Contains(string(cssRooms), ".room-menu{position:absolute") ||
+		!strings.Contains(string(jsRooms), "data-room-menu-btn") ||
+		!strings.Contains(string(jsRooms), "roomCerrarMenus") {
+		t.Fatal("assets sin cabecera compacta/menu")
 	}
 }

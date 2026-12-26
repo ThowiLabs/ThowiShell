@@ -13,9 +13,7 @@
 .room-detail-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto}
 .room-settings-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .room-settings-actions form{display:contents}
-.room-settings-actions .btn[data-confirm-action],#room-memory-edit .btn[data-confirm-action],.room-head-actions .btn[data-confirm-action]{width:38px;height:38px;min-height:38px;padding:0;border-radius:50%;background:transparent;border-color:transparent;color:var(--on-surface-variant);box-shadow:none}
-.room-head-actions .btn[data-confirm-action]:hover{background:var(--danger-bg);color:var(--danger)}
-.room-head-actions .btn[data-confirm-action] svg{width:19px;height:19px}
+.room-settings-actions .btn[data-confirm-action],#room-memory-edit .btn[data-confirm-action]{width:38px;height:38px;min-height:38px;padding:0;border-radius:50%;background:transparent;border-color:transparent;color:var(--on-surface-variant);box-shadow:none}
 .room-copy.copied{color:var(--success)}
 .room-memory-detail{margin-bottom:16px}
 .room-conflict{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:14px}
@@ -23,29 +21,45 @@
 .room-msg-text{white-space:pre-wrap;word-break:break-word;font-size:14px;line-height:1.5}
 .room-bubble .room-msg-text{display:inline}
 
-/* Cabecera de sala compacta, una sola fila de 44px: volver,
-   avatar chico, titulo + subtitulo en la misma linea y acciones
-   con icono (estado, preguntas, pausa, vaciar, Memoria, ajustes)
-   integradas, sin segunda barra. */
+/* Cabecera de sala compacta, una sola fila de 40px: volver,
+   avatar chico, titulo + subtitulo en la misma linea y solo lo
+   esencial a la derecha (estado, preguntas, Memoria/Chat y el
+   menu de tres puntos con lo secundario etiquetado: ayuda,
+   ajustes, sonido, pausa, vaciar), sin segunda barra. */
 .room-head [hidden],.room-shell [hidden]{display:none!important}
-.room-head{display:flex;align-items:center;gap:8px;margin-bottom:8px;min-width:0;min-height:44px}
+.room-head{display:flex;align-items:center;gap:6px;margin-bottom:6px;min-width:0;min-height:40px}
 /* En el chat la cabecera queda pegada bajo la topbar al hacer
    scroll de pagina: acciones siempre a mano sin segunda barra. */
-.room-head-chat{position:sticky;top:72px;z-index:9;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(16px);padding:4px 0}
-.room-head-back{flex:none;width:36px;height:36px}
-.room-avatar{width:36px;height:36px;flex:none;display:grid;place-items:center;border-radius:50%;font-size:15px;font-weight:750;background:var(--primary-container);color:var(--on-primary-container)}
+.room-head-chat{position:sticky;top:72px;z-index:12;background:color-mix(in srgb,var(--surface) 88%,transparent);backdrop-filter:blur(16px);padding:2px 0}
+.room-head-back{flex:none;width:34px;height:34px}
+.room-avatar{width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:50%;font-size:14px;font-weight:750;background:var(--primary-container);color:var(--on-primary-container)}
 .room-head-id{display:flex;align-items:baseline;gap:8px;min-width:0;line-height:1.2;flex:1}
-.room-head-id strong{font-size:16.5px;letter-spacing:-.3px;overflow-wrap:anywhere;flex:none;max-width:45%}
+.room-head-id strong{font-size:16px;letter-spacing:-.3px;overflow-wrap:anywhere;flex:none;max-width:45%}
 .room-head-chat{width:min(880px,100%);margin-left:auto;margin-right:auto}
 .room-head-sub{font-size:12px;color:var(--on-surface-variant);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .room-head-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex:none}
 .room-head-actions form{display:contents}
-.room-head-actions .icon-btn{width:38px;height:38px}
-.room-head-btn{min-height:36px;padding:0 13px;font-size:13px}
+.room-head-actions .icon-btn{width:36px;height:36px}
+.room-head-btn{min-height:34px;padding:0 12px;font-size:13px}
 .room-head-pending{flex:none}
-.room-state{display:inline-grid;place-items:center;width:22px;height:38px;flex:none}
+.room-state{display:inline-grid;place-items:center;width:18px;height:36px;flex:none}
 .room-state>span{width:9px;height:9px;border-radius:50%;background:var(--success)}
 .room-state-paused>span{background:var(--tertiary)}
+/* Menu desplegable de tres puntos: lo secundario etiquetado. */
+.room-menu-wrap{position:relative;flex:none}
+.room-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:20;min-width:238px;padding:6px;display:grid;background:var(--surface-container-lowest);border:1px solid var(--outline-variant);border-radius:16px;box-shadow:0 16px 44px color-mix(in srgb,var(--on-surface) 22%,transparent)}
+.room-menu[hidden]{display:none}
+.room-menu-item{display:flex;align-items:center;gap:12px;width:100%;box-sizing:border-box;padding:9px 12px;border:0;border-radius:12px;background:transparent;color:var(--on-surface);font:inherit;font-size:14px;text-align:left;text-decoration:none;cursor:pointer}
+.room-menu-item:hover,.room-menu-item:focus-visible{background:var(--surface-container-high)}
+.room-menu-item:focus-visible{outline:3px solid color-mix(in srgb,var(--primary) 42%,transparent);outline-offset:-3px}
+.room-menu-item.danger{color:var(--danger)}
+.room-menu-item.danger:hover{background:var(--danger-bg)}
+.room-menu-ico{display:inline-grid;place-items:center;flex:none;color:var(--on-surface-variant)}
+.room-menu-item.danger .room-menu-ico{color:var(--danger)}
+.room-menu-ico svg{width:19px;height:19px}
+.room-menu-state{margin-left:auto;font-size:12px;color:var(--on-surface-variant)}
+.room-menu-sep{height:1px;margin:5px 10px;background:color-mix(in srgb,var(--outline-variant) 70%,transparent)}
+.room-menu form{display:contents}
 
 /* Colores estables por autor (avatar y nombre), solo tokens. */
 .room-c0{background:var(--primary-container);color:var(--on-primary-container)}
@@ -108,6 +122,12 @@ main:has(.room-shell){padding-bottom:14px}
 .room-quote span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;white-space:pre-wrap;color:var(--on-surface-variant)}
 .room-msg-meta{float:right;display:inline-flex;align-items:center;gap:7px;margin:5px 0 0 12px;font-size:10.5px;line-height:1;color:var(--on-surface-variant);white-space:nowrap;opacity:.85}
 .room-msg-own .room-msg-meta{color:color-mix(in srgb,var(--on-surface) 62%,transparent)}
+.room-fingerprint{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:650;letter-spacing:.4px;padding:1px 6px;border-radius:100px;background:color-mix(in srgb,var(--on-surface) 8%,transparent);color:var(--on-surface-variant);white-space:nowrap}
+.room-msg-author .room-fingerprint{font-weight:650}
+.room-ticks{display:inline-flex;align-items:center;color:color-mix(in srgb,var(--on-surface) 45%,transparent);transition:color .25s}
+.room-ticks svg{width:17px;height:17px}
+.room-ticks-seen{color:#2ea6e0}
+.room-participant{margin:0 0 8px;overflow-wrap:anywhere}
 .room-msg-actions{display:inline-flex;gap:2px;opacity:0;transition:opacity .15s;flex:none}
 .room-msg:hover .room-msg-actions,.room-msg:focus-within .room-msg-actions{opacity:1}
 .room-msg-actions .btn{padding:0;width:30px;min-height:30px;border-radius:50%;background:transparent;border-color:transparent;color:var(--on-surface-variant);box-shadow:none}
@@ -167,8 +187,16 @@ main:has(.room-shell){padding-bottom:14px}
 .room-send svg{width:19px;height:19px;margin-left:-2px}
 .room-archived{padding:16px;text-align:center;color:var(--on-surface-variant)}
 
-/* Crear/adjuntar: modal a todo el ancho de contenido. */
-#modal-room-create .dialog,#modal-memory-create .dialog,#modal-room-attach .dialog{width:min(1004px,100%)}
+/* Crear/adjuntar/ayuda: modal a todo el ancho de contenido. */
+#modal-room-create .dialog,#modal-memory-create .dialog,#modal-room-attach .dialog,#modal-room-help .dialog{width:min(1004px,100%)}
+/* Guia Markdown para agentes: recuadro mono con scroll propio y
+   scrollbar disenada que aparece al hover. */
+.room-help-text{margin:0;max-height:62vh;overflow:auto;padding:16px;border:1px solid var(--outline-variant);border-radius:16px;background:var(--surface-container-low);color:var(--on-surface);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:thin;scrollbar-color:transparent transparent}
+.room-help-text:hover,.room-help-text:focus-within{scrollbar-color:color-mix(in srgb,var(--primary) 55%,transparent) transparent}
+.room-help-text::-webkit-scrollbar{width:8px}
+.room-help-text::-webkit-scrollbar-track{background:transparent}
+.room-help-text::-webkit-scrollbar-thumb{background:transparent;border:2px solid transparent;border-radius:100px;background-clip:padding-box}
+.room-help-text:hover::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,var(--primary) 45%,transparent)}
 /* Selector de nota a adjuntar (modal). */
 .room-attach-list{display:grid;gap:6px;max-height:52vh;overflow:auto;scrollbar-width:thin;scrollbar-color:transparent transparent;transition:scrollbar-color .25s}
 .room-attach-item{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:11px 14px;border:1px solid var(--outline-variant);border-radius:14px;background:var(--surface-container-low);color:var(--on-surface);cursor:pointer;font:inherit;transition:.15s}
@@ -186,14 +214,15 @@ main:has(.room-shell){padding-bottom:14px}
 .room-head-chat{top:64px}
 .room-composer{bottom:8px}
 .room-new-pill{bottom:96px}
-.room-head{gap:4px}
-.room-head-back{width:32px;height:32px}
-.room-avatar{width:32px;height:32px;font-size:14px}
+.room-head{gap:4px;min-height:38px}
+.room-head-back{width:30px;height:30px}
+.room-avatar{width:30px;height:30px;font-size:13px}
+.room-menu{min-width:224px}
 .room-head-sub{display:none}
 .room-head-id strong{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
 .room-head-actions{gap:0}
-.room-head-actions .icon-btn,.room-head-actions .btn[data-confirm-action]{width:34px;height:34px;min-height:34px}
-.room-state{width:16px;height:34px}
+.room-head-actions .icon-btn{width:32px;height:32px;min-height:32px}
+.room-state{width:14px;height:32px}
 .room-head-btn{padding:0 9px;font-size:0}
 .room-bubble{max-width:86%}
 .room-head-id strong{font-size:15.5px}

@@ -9,15 +9,99 @@
 'use strict';
 function $(id){return document.getElementById(id);}
 
-/* --- copiar clave: solo icono, palomita temporal --- */
+/* --- aviso tipo Facebook: sonido + no leidos en el titulo ---
+   Al llegar mensajes de agentes sin estar mirando el chat
+   (pestana oculta, ventana sin foco o scroll arriba) suena un
+   pop corto generado con WebAudio (sin archivo) y el titulo de
+   la pestana pasa a "(n) Salas". Al volver y bajar al final se
+   limpia. El navegador exige un gesto antes de sonar: el primer
+   clic/tecla desbloquea el audio. Interruptor en la cabecera,
+   preferencia guardada en localStorage. */
+var roomTituloBase=document.title, roomNoLeidos=0, roomAudio=null;
+var roomSonido=true;
+try{roomSonido=localStorage.getItem('rooms-sound')!=='0';}catch(e){}
+function roomPintarTitulo(){
+  document.title=roomNoLeidos>0?'('+roomNoLeidos+') '+roomTituloBase:roomTituloBase;
+}
+function roomSumarNoLeidos(n){
+  if(n>0){roomNoLeidos+=n;roomPintarTitulo();}
+}
+function roomLimpiarNoLeidos(){
+  if(roomNoLeidos){roomNoLeidos=0;roomPintarTitulo();}
+}
+function roomDesbloquearAudio(){
+  try{
+    if(!roomAudio)roomAudio=new (window.AudioContext||window.webkitAudioContext)();
+    if(roomAudio.state==='suspended')roomAudio.resume();
+  }catch(e){}
+}
+document.addEventListener('pointerdown',roomDesbloquearAudio);
+document.addEventListener('keydown',roomDesbloquearAudio);
+function roomBeep(){
+  if(!roomSonido)return;
+  roomDesbloquearAudio();
+  if(!roomAudio||roomAudio.state!=='running')return;
+  try{
+    var t=roomAudio.currentTime;
+    [880,1318].forEach(function(freq,i){
+      var osc=roomAudio.createOscillator(), gain=roomAudio.createGain();
+      osc.type='sine';osc.frequency.value=freq;
+      gain.gain.setValueAtTime(0.0001,t+i*0.09);
+      gain.gain.exponentialRampToValueAtTime(0.12,t+i*0.09+0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001,t+i*0.09+0.16);
+      osc.connect(gain);gain.connect(roomAudio.destination);
+      osc.start(t+i*0.09);osc.stop(t+i*0.09+0.18);
+    });
+  }catch(e){}
+}
+
+/* --- menu de tres puntos de la cabecera: lo secundario --- */
+function roomCerrarMenus(excepto){
+  document.querySelectorAll('[data-room-menu-btn]').forEach(function(btn){
+    var menu=btn.parentElement.querySelector('.room-menu');
+    if(menu&&menu!==excepto){menu.hidden=true;btn.setAttribute('aria-expanded','false');}
+  });
+}
 document.addEventListener('click',function(e){
-  var b=e.target.closest?e.target.closest('[data-room-copy]'):null;
+  var btn=e.target.closest?e.target.closest('[data-room-menu-btn]'):null;
+  if(btn){
+    var menu=btn.parentElement.querySelector('.room-menu');
+    var abrir=menu.hidden;
+    roomCerrarMenus(abrir?menu:null);
+    menu.hidden=!abrir;
+    btn.setAttribute('aria-expanded',abrir?'true':'false');
+    return;
+  }
+  var item=e.target.closest?e.target.closest('.room-menu-item'):null;
+  if(item){
+    /* Sonido y pausa se quedan abiertos: se ve el cambio de
+       estado/etiqueta sin reabrir. El resto cierra (navega, abre
+       el modal de ayuda o la confirmacion de vaciar). */
+    if(item.id!=='room-sound-btn'&&item.id!=='room-pause-btn')roomCerrarMenus(null);
+    return;
+  }
+  if(!e.target.closest||!e.target.closest('.room-menu-wrap'))roomCerrarMenus(null);
+});
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Escape')return;
+  var abierto=document.querySelector('.room-menu:not([hidden])');
+  if(!abierto)return;
+  roomCerrarMenus(null);
+  var btn=abierto.parentElement.querySelector('[data-room-menu-btn]');
+  if(btn)btn.focus();
+});
+
+/* --- copiar (clave o guia de ayuda): palomita temporal --- */
+document.addEventListener('click',function(e){
+  var b=e.target.closest?e.target.closest('[data-room-copy],[data-room-copy-target]'):null;
   if(!b||b.disabled)return;
   var text=b.getAttribute('data-room-copy')||'';
+  var targetId=b.getAttribute('data-room-copy-target');
+  if(targetId){var el=document.getElementById(targetId);text=el?el.textContent:'';}
   function feedback(ok){
     if(!ok)return;
     var old=b.innerHTML, title=b.title;
-    b.innerHTML='<svg viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></svg>';
+    b.innerHTML='<svg viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></svg>'+(targetId?'Copiado':'');
     b.title='Copiado';b.classList.add('copied');b.disabled=true;
     setTimeout(function(){b.innerHTML=old;b.title=title;b.classList.remove('copied');b.disabled=false;},1600);
   }
@@ -71,6 +155,7 @@ if(pollEl&&chatEl){
     try{ponerParticipantes(JSON.parse(composer.getAttribute('data-participants')||'[]'));}
     catch(err){ponerParticipantes([]);}
   }
+  var ICON_TICKS='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m1.5 13.5 4 4L13 10"/><path d="m9.5 17.5 1.5 1.5 8.5-9"/></svg>';
   var ICON_REPLY='<svg viewBox="0 0 24 24"><path d="m9 17-5-5 5-5"/><path d="M4 12h9a7 7 0 0 1 7 7v1"/></svg>';
   var ICON_TRASH='<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/></svg>';
   var ICON_MEMORY='<svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>';
@@ -95,10 +180,11 @@ if(pollEl&&chatEl){
     window.scrollTo({top:document.documentElement.scrollHeight,
       behavior:suave?'smooth':'auto'});
     if(pill)pill.hidden=true;
+    roomLimpiarNoLeidos();
   }
   if(pill)pill.addEventListener('click',function(){scrollBottom(true);});
   window.addEventListener('scroll',function(){
-    if(pill&&nearBottom())pill.hidden=true;
+    if(nearBottom()){if(pill)pill.hidden=true;roomLimpiarNoLeidos();}
   },{passive:true});
 
   function chipConQuitar(contenedor, texto, alQuitar){
@@ -151,10 +237,10 @@ if(pollEl&&chatEl){
     var empiezan=[], contienen=[];
     participantes.forEach(function(pt){
       var n=(pt.name||'').toLowerCase();
-      var desc=[pt.conn_name,pt.conn_note].filter(Boolean).join(' · ');
+      var desc=[pt.conn_name,pt.conn_note,pt.fingerprint].filter(Boolean).join(' · ');
       var item={name:pt.name,client_id:pt.client_id||'',initial:pt.initial||(pt.name||'?').charAt(0).toUpperCase(),
         color:pt.color||'room-c4',desc:desc};
-      if(n.indexOf(ql)===0)empiezan.push(item);
+      if(n.indexOf(ql)===0||(pt.fingerprint&&pt.fingerprint.indexOf(ql)===0))empiezan.push(item);
       else if(ql&&n.indexOf(ql)>=0)contienen.push(item);
     });
     return items.concat(empiezan,contienen).slice(0,12);
@@ -354,6 +440,7 @@ if(pollEl&&chatEl){
     wrap.setAttribute('data-seq',msg.seq||'');
     wrap.setAttribute('data-author',msg.author||'');
     wrap.setAttribute('data-client',msg.client_id||'');
+    wrap.setAttribute('data-to-client',msg.to_client_id||'');
     wrap.setAttribute('data-from-user',String(!!msg.from_user));
     wrap.setAttribute('data-day',msg.day||'');
     if(!msg.from_user){
@@ -372,6 +459,13 @@ if(pollEl&&chatEl){
       strong.title=msg.client_id||'';
       strong.textContent=msg.author||'';
       author.appendChild(strong);
+      if(msg.author_fingerprint){
+        var fp=document.createElement('span');
+        fp.className='room-fingerprint';
+        fp.title='Huella pública de su conexión: sale de su ID, no se puede copiar cambiando el nombre';
+        fp.textContent=msg.author_fingerprint;
+        author.appendChild(fp);
+      }
       if(msg.conn_name){
         var cn=document.createElement('span');
         cn.className='muted';cn.textContent='('+msg.conn_name+')';
@@ -432,6 +526,11 @@ if(pollEl&&chatEl){
     var clock=document.createElement('span');
     clock.textContent=msg.clock||'';
     meta.appendChild(clock);
+    if(msg.from_user){
+      var ticks=document.createElement('span');
+      ticks.className='room-ticks';ticks.innerHTML=ICON_TICKS;
+      meta.appendChild(ticks);
+    }
     bubble.appendChild(meta);
     wrap.appendChild(bubble);
     if(!temp&&msg.id){
@@ -490,6 +589,40 @@ if(pollEl&&chatEl){
   }
 
   /* --- aplicar delta (SSE, sondeo respaldo o respuesta AJAX) --- */
+  /* Visto estilo WhatsApp en mensajes propios: dos palomitas al
+     enviar, azules cuando el destinatario (o alguien, si era para
+     todos) ya lo recibio por room_sync. Se repinta con cada delta
+     porque participantes trae last_read_seq de cada uno. */
+  function pintarVistos(){
+    chatEl.querySelectorAll('.room-msg-own').forEach(function(el){
+      var ticks=el.querySelector('.room-ticks');
+      if(!ticks)return;
+      var seq=parseInt(el.getAttribute('data-seq'),10)||0;
+      var toClient=el.getAttribute('data-to-client')||'';
+      function etiqueta(p){return p.name+(p.fingerprint?' · '+p.fingerprint:'');}
+      var seen=false,title='';
+      if(seq<=0){ticks.classList.remove('room-ticks-seen');ticks.title='Enviando…';return;}
+      if(toClient&&toClient!=='user'){
+        var dest=null;
+        participantes.forEach(function(p){if(p.client_id===toClient)dest=p;});
+        if(!dest)title='Enviado · el destinatario aún no entra a la sala';
+        else if((dest.last_read_seq||0)>=seq){seen=true;title='Visto por '+etiqueta(dest);}
+        else title='Enviado · aún no lo ve '+etiqueta(dest);
+      }else{
+        var vistos=[],faltan=[];
+        participantes.forEach(function(p){
+          if((p.last_read_seq||0)>=seq)vistos.push(etiqueta(p));
+          else faltan.push(etiqueta(p));
+        });
+        if(!participantes.length)title='Enviado · sin agentes en la sala todavía';
+        else if(!vistos.length)title='Enviado · aún no lo ve nadie ('+faltan.join(', ')+')';
+        else if(!faltan.length){seen=true;title='Visto por todos: '+vistos.join(', ');}
+        else{seen=true;title='Visto por '+vistos.join(', ')+' · falta '+faltan.join(', ');}
+      }
+      ticks.classList.toggle('room-ticks-seen',seen);
+      ticks.title=title;ticks.setAttribute('aria-label',title);
+    });
+  }
   function updateState(d){
     var state=$('room-state');
     if(state){
@@ -502,7 +635,9 @@ if(pollEl&&chatEl){
     if(form&&btn){
       var pausada2=!!d.paused;
       form.action='/modules/rooms/pause?room_id='+roomId+'&paused='+(pausada2?'0':'1');
-      btn.innerHTML=pausada2?ICON_PLAY:ICON_PAUSE;
+      var ico=btn.querySelector('.room-menu-ico'), lab=btn.querySelector('.room-menu-label');
+      if(ico)ico.innerHTML=pausada2?ICON_PLAY:ICON_PAUSE;
+      if(lab)lab.textContent=pausada2?'Reanudar sala':'Pausar sala';
       btn.title=pausada2?'Reanudar la sala: los agentes podrán publicar':'Pausar la sala: los agentes no podrán publicar';
       btn.setAttribute('aria-label',btn.title);
     }
@@ -524,6 +659,7 @@ if(pollEl&&chatEl){
         sub.textContent=nuevo;sub.title=nuevo;
       }
       if(mencion.abierta)actualizarMencion();
+      pintarVistos();
     }
     if(d.memory_changed&&d.memory_index)rebuildAttach(d.memory_index);
   }
@@ -572,7 +708,7 @@ if(pollEl&&chatEl){
     if(!d)return;
     if(d.reset){location.reload();return;}
     var estabaAbajo=nearBottom();
-    var nuevos=0;
+    var nuevos=0, nuevosAgente=0;
     if(d.cleared)clearDom();
     (d.deleted||[]).forEach(removeMessage);
     (d.messages||[]).forEach(function(msg){
@@ -584,7 +720,7 @@ if(pollEl&&chatEl){
           if(tx&&tx.textContent===msg.text)t.remove();
         });
       }
-      if(appendMessage(msg))nuevos++;
+      if(appendMessage(msg)){nuevos++;if(!msg.from_user)nuevosAgente++;}
     });
     (d.resolved||[]).forEach(function(id){
       var el=document.getElementById('msg-'+id);
@@ -598,6 +734,12 @@ if(pollEl&&chatEl){
     if(nuevos){
       if(estabaAbajo)scrollBottom(true);
       else if(pill)pill.hidden=false;
+    }
+    /* Aviso si no esta mirando: pestana oculta, ventana sin foco
+       o scroll arriba leyendo historial. */
+    if(nuevosAgente&&!d.cleared){
+      var mirando=!document.hidden&&document.hasFocus()&&estabaAbajo;
+      if(!mirando){roomSumarNoLeidos(nuevosAgente);roomBeep();}
     }
   }
 
@@ -768,6 +910,33 @@ if(pollEl&&chatEl){
     }).catch(function(err){showError(err.message);});
   });
 
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden&&nearBottom())roomLimpiarNoLeidos();
+  });
+  window.addEventListener('focus',function(){
+    if(nearBottom())roomLimpiarNoLeidos();
+  });
+  var soundBtn=$('room-sound-btn');
+  if(soundBtn){
+    var ICON_BELL_OFF='<svg viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8c0 2.4.5 4.3 1.2 5.7M6.3 6.3C6.1 7 6 7.5 6 8c0 7-3 9-3 9h14"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/></svg>';
+    var ICON_BELL_ON=soundBtn.querySelector('.room-menu-ico').innerHTML;
+    function pintarSonido(){
+      soundBtn.querySelector('.room-menu-ico').innerHTML=roomSonido?ICON_BELL_ON:ICON_BELL_OFF;
+      var estado=$('room-sound-state');
+      if(estado)estado.textContent=roomSonido?'Activado':'Silenciado';
+      soundBtn.title=roomSonido?'Silenciar sonido de mensajes nuevos':'Activar sonido de mensajes nuevos';
+      soundBtn.setAttribute('aria-label',soundBtn.title);
+      soundBtn.setAttribute('aria-pressed',roomSonido?'true':'false');
+    }
+    pintarSonido();
+    soundBtn.addEventListener('click',function(){
+      roomSonido=!roomSonido;
+      try{localStorage.setItem('rooms-sound',roomSonido?'1':'0');}catch(e){}
+      pintarSonido();
+      if(roomSonido)roomBeep();
+    });
+  }
+
   scrollBottom(false);
   if(window.requestAnimationFrame)requestAnimationFrame(function(){scrollBottom(false);});
 }
@@ -838,12 +1007,22 @@ var poll=$('room-poll');
 if(poll&&!$('room-chat')){
   var roomId2=poll.getAttribute('data-room-id');
   var seq2=parseInt(poll.getAttribute('data-seq'),10)||0;
+  document.addEventListener('visibilitychange',function(){
+    if(!document.hidden)roomLimpiarNoLeidos();
+  });
   setInterval(function(){
-    if(document.hidden)return;
-    fetch('/modules/rooms/state?id='+encodeURIComponent(roomId2),{credentials:'same-origin'})
+    fetch('/modules/rooms/state?id='+encodeURIComponent(roomId2)+'&after='+seq2,
+      {credentials:'same-origin',headers:{'Accept':'application/json'}})
       .then(function(r){return r.ok?r.json():null;})
       .then(function(d){
         if(!d||typeof d.seq!=='number'||d.seq<=seq2)return;
+        if(document.hidden){
+          /* Sin mirar: no recargar, avisar en titulo y con sonido. */
+          var n=(d.messages||[]).filter(function(m){return !m.from_user;}).length;
+          seq2=d.seq;
+          if(n){roomSumarNoLeidos(n);roomBeep();}
+          return;
+        }
         if(document.querySelector('.backdrop.open'))return;
         if(window.__roomMemoryDirty&&window.__roomMemoryDirty())return;
         location.reload();

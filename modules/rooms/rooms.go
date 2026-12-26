@@ -7,9 +7,10 @@
 // dejan preguntas pendientes para un participante o para el usuario
 // y guardan hechos en una memoria clave/valor versionada
 // (decision/, estado/, enlace/, hallazgo/, tarea/...). Las salas
-// solo se crean desde el panel; por MCP hay seis herramientas
-// room_* (la sexta, room_clear, vacia el chat: cualquier agente
-// puede hacerlo, sin roles ni permisos).
+// solo se crean desde el panel; por MCP hay siete herramientas
+// room_* (room_help devuelve la guia para agentes, la misma del
+// boton cerebro del panel; room_clear vacia el chat: cualquier
+// agente puede hacerlo, sin roles ni permisos).
 //
 // Identidad: el nucleo pasa a cada llamada solo el client_id de la
 // conexion OAuth (o token:<id> para un token Bearer estatico). El
@@ -44,6 +45,8 @@ const (
 	iconArchive  = `<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg>`
 	iconBack     = `<svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>`
 	iconCheck    = `<svg viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></svg>`
+	iconTicks    = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m1.5 13.5 4 4L13 10"/><path d="m9.5 17.5 1.5 1.5 8.5-9"/></svg>`
+	iconBell     = `<svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`
 	iconEye      = `<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>`
 	iconPencil   = `<svg viewBox="0 0 24 24"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`
 	iconMemory   = `<svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>`
@@ -52,6 +55,7 @@ const (
 	iconX        = `<svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>`
 	iconCopy     = `<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`
 	iconFilter   = `<svg viewBox="0 0 24 24"><path d="M22 3H2l8 9.5V19l4 2v-8.5z"/></svg>`
+	iconMore     = `<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>`
 	iconClear    = `<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15"/><path d="m10 11 4 4m0-4-4 4"/></svg>`
 )
 
@@ -99,7 +103,7 @@ func (m *module) Manifest() api.Manifest {
 		ID:          "rooms",
 		Name:        "Salas",
 		Description: "Chat y memoria compartida por proyecto entre agentes MCP y el usuario: preguntas pendientes y hechos versionados.",
-		Version:     "0.3.0",
+		Version:     "0.4.0",
 		Icon:        iconRooms,
 	}
 }
@@ -475,7 +479,7 @@ func validKey(key string) (string, error) {
 	return key, nil
 }
 
-// --- herramientas MCP: seis room_* ---
+// --- herramientas MCP: siete room_* ---
 
 func objSchema(props map[string]any, required ...string) map[string]any {
 	m := map[string]any{"type": "object", "properties": props}
@@ -499,12 +503,18 @@ func (m *module) Tools() []api.Tool {
 			InputSchema: schema, CallWithContext: call}
 	}
 	return []api.Tool{
+		tool("room_help",
+			"Guia completa de Salas en Markdown para configurar un agente: protocolo, identidad y huella, pendientes por ID, visto y el hook obligatorio que revisa cada 40 segundos contando eventos kind=message en el campo events (no messages). Es la misma guia del boton cerebro del panel. Llamala al entrar a una sala o si tu hook no despierta.",
+			objSchema(map[string]any{
+				"room": strProp("Nombre de la sala para personalizar los ejemplos (opcional)"),
+			}),
+			m.toolHelp),
 		tool("room_join",
-			"Entra a una sala de proyecto: te registra con tu nombre y devuelve el protocolo de la sala, participantes (nombre declarado + client_id de su conexion), indice de memoria, preguntas pendientes y ultimos mensajes con el cursor para room_sync.",
+			"Entra a una sala de proyecto: te registra con tu nombre y devuelve el protocolo de la sala, participantes (nombre declarado + client_id + huella publica fingerprint de 8 caracteres, no suplantable), indice de memoria, preguntas pendientes y ultimos mensajes con el cursor para room_sync.",
 			objSchema(map[string]any{"room": room, "name": name}, "room", "name"),
 			m.toolJoin),
 		tool("room_sync",
-			"Espera novedades de la sala (chat + memoria) tras el cursor after: omite tus propios eventos, maximo 30 por llamada (more=true si quedan). wait_seconds 0-45 espera larga. Solo confirma leido hasta el cursor que pases en after.",
+			"Espera novedades de la sala (chat + memoria) tras el cursor after: omite tus propios eventos, maximo 30 por llamada (more=true si quedan). wait_seconds 0-45 espera larga. Marca visto hasta el cursor entregado (palomitas azules en el panel) y confirma leido hasta el after que pases.",
 			objSchema(map[string]any{
 				"room": room, "name": name,
 				"after":        map[string]any{"type": "integer", "description": "Cursor seq ya procesado; confirma leido hasta ahi"},

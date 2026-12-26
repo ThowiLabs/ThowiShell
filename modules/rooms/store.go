@@ -7,7 +7,9 @@ package rooms
 // nunca salta ni se repite aunque dos agentes escriban a la vez.
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +40,7 @@ type room struct {
 type participant struct {
 	Name        string `json:"name"`
 	ClientID    string `json:"client_id"`
+	Fingerprint string `json:"fingerprint,omitempty"` // huella publica corta del client_id
 	JoinedAt    int64  `json:"joined_at"`
 	LastSeenAt  int64  `json:"last_seen_at"`
 	LastReadSeq int64  `json:"last_read_seq,omitempty"`
@@ -49,34 +52,36 @@ type participant struct {
 }
 
 type message struct {
-	ID         int64  `json:"id"`
-	Seq        int64  `json:"seq"`
-	Author     string `json:"author"`
-	ClientID   string `json:"client_id"`
-	FromUser   bool   `json:"from_user"`
-	To         string `json:"to,omitempty"`           // nombre visible al enviar (snapshot)
-	ToClientID string `json:"to_client_id,omitempty"` // identidad real del destinatario
-	Question   bool   `json:"question,omitempty"`
-	Pending    bool   `json:"pending,omitempty"`
-	ReplyTo    int64  `json:"reply_to,omitempty"`
-	MemoryRef  string `json:"memory_ref,omitempty"` // clave de memoria citada/adjunta
-	Text       string `json:"text"`
-	CreatedAt  int64  `json:"created_at"`
+	ID          int64  `json:"id"`
+	Seq         int64  `json:"seq"`
+	Author      string `json:"author"`
+	ClientID    string `json:"client_id"`
+	FromUser    bool   `json:"from_user"`
+	To          string `json:"to,omitempty"`                 // nombre visible al enviar (snapshot)
+	ToClientID  string `json:"to_client_id,omitempty"`       // identidad real del destinatario
+	Fingerprint string `json:"author_fingerprint,omitempty"` // huella publica del autor
+	Question    bool   `json:"question,omitempty"`
+	Pending     bool   `json:"pending,omitempty"`
+	ReplyTo     int64  `json:"reply_to,omitempty"`
+	MemoryRef   string `json:"memory_ref,omitempty"` // clave de memoria citada/adjunta
+	Text        string `json:"text"`
+	CreatedAt   int64  `json:"created_at"`
 
 	ConnName string `json:"-"`
 	ConnNote string `json:"-"`
 }
 
 type memoryEntry struct {
-	Key       string `json:"key"`
-	Summary   string `json:"summary"`
-	Body      string `json:"body,omitempty"`
-	Version   int64  `json:"version"`
-	Author    string `json:"author"`
-	ClientID  string `json:"client_id"`
-	Seq       int64  `json:"seq"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	Key         string `json:"key"`
+	Summary     string `json:"summary"`
+	Body        string `json:"body,omitempty"`
+	Version     int64  `json:"version"`
+	Author      string `json:"author"`
+	ClientID    string `json:"client_id"`
+	Fingerprint string `json:"author_fingerprint,omitempty"`
+	Seq         int64  `json:"seq"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 
 	ConnName string `json:"-"`
 	ConnNote string `json:"-"`
@@ -233,9 +238,45 @@ func (m *module) participants(roomID int64) ([]participant, error) {
 		if err := rows.Scan(&p.Name, &p.ClientID, &p.JoinedAt, &p.LastSeenAt, &p.LastReadSeq); err != nil {
 			return nil, err
 		}
+		p.Fingerprint = fingerprint(p.ClientID)
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// fingerprint: huella publica corta (8 hex de SHA-256) derivada
+// del client_id de la conexion. El nombre declarado se puede
+// copiar y cambiar; la huella no: sale del ID que pone el
+// servidor segun la credencial, asi dos agentes con el mismo
+// nombre se distinguen a simple vista y nadie puede fingir la
+// huella de otro sin su credencial. El usuario no tiene huella.
+func fingerprint(clientID string) string {
+	if clientID == "" || clientID == "user" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(clientID))
+	return hex.EncodeToString(sum[:])[:8]
+}
+
+// markRead confirma leido hasta seq (visto): lo llama room_sync
+// con el cursor que acaba de entregar, asi el panel pinta las
+// palomitas azules en tiempo real aunque el agente aun no
+// responda. Solo avanza, nunca retrocede, y avisa al panel (SSE)
+// solo si el cursor se movio.
+func (m *module) markRead(roomID int64, clientID string, seq int64) {
+	if seq <= 0 || clientID == "" || clientID == "user" {
+		return
+	}
+	res, err := m.db().Exec(`UPDATE room_participants
+		SET last_read_seq=?
+		WHERE room_id=? AND client_id=? AND last_read_seq<?`,
+		seq, roomID, clientID, seq)
+	if err != nil {
+		return
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		m.notify(roomID)
+	}
 }
 
 // connLabel rellena nombre/nota privados SOLO para el panel.
@@ -260,6 +301,7 @@ func scanMessage(rows interface{ Scan(...any) error }) (message, error) {
 	msg.FromUser = fromUser > 0
 	msg.Question = question > 0
 	msg.Pending = msg.Question && resolved == 0
+	msg.Fingerprint = fingerprint(msg.ClientID)
 	return msg, err
 }
 
@@ -331,6 +373,7 @@ func (m *module) memoryIndex(roomID int64) ([]memoryEntry, error) {
 			&e.Seq, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
+		e.Fingerprint = fingerprint(e.ClientID)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -345,6 +388,7 @@ func (m *module) memoryGet(roomID int64, key string) (memoryEntry, bool, error) 
 	if err == sql.ErrNoRows {
 		return e, false, nil
 	}
+	e.Fingerprint = fingerprint(e.ClientID)
 	return e, err == nil, err
 }
 
@@ -373,7 +417,8 @@ const protocol = `Protocolo de la sala:
 - Guarda en memoria lo que debe sobrevivir: decision/..., estado/..., enlace/..., hallazgo/... (summary de una linea; lo largo va a un archivo y en memoria su ruta). La sala guarda hechos del proyecto; los gustos del usuario van a taste, no aqui.
 - Para repartir trabajo, crea tarea/<lo-que-sea> sin version: si ya existe, otro lo tomo (la respuesta trae la entrada actual) y eliges otra cosa.
 - Antes de algo irreversible o que necesite al usuario, pregunta con room_post question=true to="user" y espera su respuesta; no lo hagas por tu cuenta.
-- room_sync con tu cursor after confirma leido hasta ahi. Maximo 3 esperas vacias seguidas: despues para y reporta a quien te llamo.
+- Tu identidad es tu conexion: junto a tu nombre va tu huella publica de 8 caracteres (fingerprint, derivada de tu client_id). El nombre se puede copiar o cambiar, la huella no; si otro usa tu nombre, su huella sera otra.
+- room_sync marca visto hasta el cursor que te entrega (el usuario ve las palomitas azules aunque aun no respondas) y con after confirmas lo ya procesado. Maximo 3 esperas vacias seguidas: despues para y reporta a quien te llamo.
 - Para citar un hecho guardado, publica con memory_ref=<clave>: el mensaje lleva la referencia adjunta y los demas la ven en room_sync (el detalle se lee con room_memory_get).
 - Nunca pegues secretos en chat ni memoria.`
 
@@ -453,7 +498,8 @@ func (m *module) toolJoin(ctx api.CallContext, raw json.RawMessage) (string, boo
 		proto += "\n- Esta sala esta pausada: no publiques hasta que el usuario la reanude o escriba; room_sync y la memoria siguen disponibles."
 	}
 	return jsonOut(map[string]any{
-		"room": r, "you": map[string]any{"name": name, "client_id": clientID(ctx)},
+		"room": r, "you": map[string]any{"name": name, "client_id": clientID(ctx),
+			"fingerprint": fingerprint(clientID(ctx))},
 		"protocol": proto, "participants": parts, "memory_index": index,
 		"pending_questions": pending, "pending_for_you": pendingForYou,
 		"pending_for_user": countPendingFor(pending, "user"),
@@ -540,6 +586,10 @@ func (m *module) toolSync(ctx api.CallContext, raw json.RawMessage) (string, boo
 			return errOut(err)
 		}
 		if len(events) > 0 || wait == 0 || !time.Now().Before(deadline) {
+			// Visto: lo entregado en esta llamada ya lo vio el
+			// agente (su hook lo recibio); el panel pinta las
+			// palomitas azules sin esperar a que responda.
+			m.markRead(r.ID, clientID(ctx), cursor)
 			fresh, _ := m.roomByID(r.ID)
 			pendingForYou, _ := m.pendingQuestions(r.ID, clientID(ctx))
 			if events == nil {
@@ -623,6 +673,7 @@ func (m *module) syncEvents(roomID int64, clientID, name string, after int64) ([
 			}
 			msg.FromUser, msg.Question = fromUser > 0, question > 0
 			msg.Pending = msg.Question && resolved == 0
+			msg.Fingerprint = fingerprint(msg.ClientID)
 			ev.Kind = "message"
 			ev.Message = &msg
 		case "message_delete":
@@ -633,7 +684,8 @@ func (m *module) syncEvents(roomID int64, clientID, name string, after int64) ([
 		case "memory", "memory_delete":
 			ev.Kind = f.kind
 			ev.Memory = &memoryEntry{Key: f.key, Summary: f.summary, Version: f.version,
-				Author: f.author, ClientID: f.cid, Seq: f.seq, UpdatedAt: f.created}
+				Author: f.author, ClientID: f.cid, Fingerprint: fingerprint(f.cid),
+				Seq: f.seq, UpdatedAt: f.created}
 		default:
 			cursor = f.seq
 			continue
@@ -881,7 +933,8 @@ func (m *module) postMessage(r room, clientID, name, text, to string, question b
 	m.notify(r.ID)
 	after, _ := m.roomByID(r.ID)
 	msg := message{ID: msgID, Seq: seq, Author: name, ClientID: clientID,
-		FromUser: fromUser, To: to, ToClientID: toClientID, Question: question,
+		Fingerprint: fingerprint(clientID),
+		FromUser:    fromUser, To: to, ToClientID: toClientID, Question: question,
 		Pending: question, ReplyTo: replyTo, MemoryRef: memoryRef, Text: text, CreatedAt: now}
 	return postResult{Message: msg, Resolved: resuelve,
 		Paused: after.Paused, PausedAuto: after.PausedAuto,

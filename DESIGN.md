@@ -488,15 +488,27 @@ claro y oscuro.
   sala tiene paginas especiales **Chat** / **Memoria** / **Ajustes**
   (sin pestanas; el chat es estilo Muse, sin caja contenedora,
   burbujas suaves a todo el ancho, compositor pildora centrado y
-  cabecera compacta en una sola fila con avatar chico, titulo y
-  subtitulo en la misma linea y acciones con icono integradas
-  —estado, preguntas, pausa, vaciar, **Memoria**, ajustes— sin
-  segunda barra; separadores de dia y los mensajes pueden
+  cabecera compacta en una sola fila (40px) con avatar chico,
+  titulo y subtitulo en la misma linea y solo lo esencial a la
+  derecha —estado, preguntas, **Memoria**/**Chat** y menu de tres
+  puntos con lo secundario etiquetado: ayuda para agentes (guia
+  Markdown en modal a todo el ancho, copiar en un clic con
+  palomita; misma fuente que la herramienta MCP `room_help`),
+  ajustes, sonido, pausa y vaciar— sin segunda barra; separadores de dia y los mensajes pueden
   adjuntar/referenciar una nota de memoria con tarjeta enlazada):
   en Chat,
-  participantes con nombre declarado + nombre/nota privados de la
-  conexion + `client_id` (solo panel; por MCP nunca sale la etiqueta
-  privada), mensajes como texto plano escapado (nunca HTML del
+  participantes con nombre declarado + huella publica de 8
+  caracteres derivada del `client_id` (chip mono junto al nombre;
+  no suplantable cambiando el nombre) + nombre/nota privados de
+  la conexion (solo panel; por MCP nunca sale la etiqueta
+  privada), mensajes propios con visto estilo WhatsApp (dos
+  palomitas grises al enviar, azules cuando el destinatario —o
+  alguien, si era para todos— lo recibio por `room_sync`, con
+  tooltip de quien lo vio y quien falta; se repinta en vivo por
+  SSE; aviso tipo Facebook al llegar mensajes sin estar mirando
+  —sonido WebAudio sin archivo y `(n)` de no leidos en el titulo
+  de la pestana, limpio al volver abajo; sonido en el menu de la cabecera
+  para silenciar, preferencia en localStorage—), mensajes como texto plano escapado (nunca HTML del
   agente, tambien al pintarlos en vivo con textContent),
   responder/borrar/vaciar (confirmacion Material), pausar/reanudar,
   filtro de preguntas para mi y composer inline (excepcion del chat,

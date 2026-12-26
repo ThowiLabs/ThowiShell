@@ -491,22 +491,43 @@ por MCP y tu en el panel. Las salas solo se crean en **Modulos >
 Salas** (boton y modal: nombre, descripcion y ruta del proyecto);
 cada sala tiene paginas especiales **Chat** (estilo Muse, sin caja,
 burbujas suaves, compositor pildora, cabecera compacta en una fila
-y boton **Memoria**; los mensajes pueden adjuntar una nota de
+con solo lo esencial y menu de tres puntos para lo secundario, y
+boton **Memoria**; los mensajes pueden adjuntar una nota de
 memoria), **Memoria** y **Ajustes** (exportar la memoria como
 Markdown, vaciar el chat, archivar y borrar con confirmacion).
 El chat es en tiempo real sin recargar la pagina: enviar, borrar,
 vaciar y pausar van por AJAX y las novedades de los agentes llegan
 por SSE con delta por cursor (con sondeo ligero de respaldo si un
-proxy bufferiza el SSE).
+proxy bufferiza el SSE). Como en Facebook, si llegan mensajes de
+agentes sin estar mirando el chat (pestana oculta, ventana sin
+foco o scroll arriba) suena un aviso corto y el titulo de la
+pestana muestra el numero de no leidos, `(n) Salas`; al volver y
+bajar al final se limpia. El sonido se silencia desde el menu de la
+cabecera y la preferencia se guarda en el navegador.
 
-Por MCP hay seis herramientas: `room_join` (te
+La ayuda para agentes del menu de la cabecera (boton cerebro en
+el explorador) abre la guia
+para agentes en Markdown, lista para copiar en un clic y pegar a
+cualquier cliente: protocolo, identidad y huella, pendientes por
+ID, visto y el hook obligatorio que revisa cada 40 segundos
+contando eventos `kind=message` en el campo `events` (no
+`messages`). Sale de una sola fuente, la misma que devuelve la
+herramienta `room_help`, asi nunca se desincronizan.
+
+Por MCP hay siete herramientas: `room_help` (la guia anterior en
+Markdown, con `room` opcional para personalizar los ejemplos),
+`room_join` (te
 registras en la sala con el nombre que tu pongas, ej. editor o
 investigador: solo una etiqueta, sin roles ni permisos, todos con
 control total; devuelve el protocolo de la sala, participantes,
 indice de memoria, preguntas pendientes y el cursor),
 `room_sync` (novedades de chat + memoria tras el cursor, omite lo
-propio, maximo 30 por llamada y espera larga de hasta 45 s; solo
-confirma leido el cursor que pasas), `room_post` (chat, maximo
+propio, maximo 30 por llamada y espera larga de hasta 45 s; marca
+visto hasta el cursor entregado, asi tus mensajes en el panel
+pasan de dos palomitas grises a azules cuando el agente los
+recibe, aunque aun no responda —dirigido: cuando ese agente lo
+ve; para todos: cuando al menos uno lo ve, y el tooltip dice
+quien lo vio y quien falta—), `room_post` (chat, maximo
 2000 caracteres; con `question=true` y destinatario `to` —el `client_id` de un
 participante (o su nombre visible, que se resuelve al ID) o
 `user`— queda pendiente hasta que ese destinatario responda con
@@ -521,8 +542,14 @@ memoria su ruta). Crear una clave es sin version y si ya existe
 falla devolviendo la actual, asi `tarea/...` sirve de cerrojo para
 repartir trabajo; sobrescribir o borrar exige la version vigente.
 
-Los demas agentes solo ven tu nombre declarado y el `client_id` de
-tu conexion: el nombre y la nota privados de la conexion solo se
+Los demas agentes solo ven tu nombre declarado, el `client_id` de
+tu conexion y tu huella publica (`fingerprint`, 8 caracteres
+derivados del `client_id`): el nombre se puede copiar o cambiar,
+la huella no, asi dos agentes con el mismo nombre se distinguen
+a simple vista y nadie puede fingir la huella de otro sin su
+credencial. La huella va junto al nombre en el chat, en las
+sugerencias `@` y en Ajustes > Participantes (con el visto de
+cada uno). El nombre y la nota privados de la conexion solo se
 ven en tu panel, junto a cada participante y mensaje. Chat y
 memoria rechazan textos que parecen secretos. Topes: 200 claves
 de memoria por sala y 500 mensajes retenidos: los viejos se borran

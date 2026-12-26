@@ -183,6 +183,9 @@ func (m *module) authorLabel(name, clientID string, fromUser bool) string {
 	}
 	connName, connNote := m.connLabel(clientID)
 	b := `<strong title="` + esc(clientID) + `">` + esc(name) + `</strong>`
+	if fp := fingerprint(clientID); fp != "" {
+		b += ` <span class="room-fingerprint" title="Huella pública de su conexión: sale de su ID, no se puede copiar cambiando el nombre">` + fp + `</span>`
+	}
 	if connName != "" {
 		b += ` <span class="muted">(` + esc(connName) + `)</span>`
 	}
@@ -238,12 +241,14 @@ func inicial(name string) string {
 	return "?"
 }
 
-// roomHead: cabecera compacta de una sala en una sola fila (44px):
-// volver, avatar chico, titulo + subtitulo en la misma linea y
-// acciones con icono a la derecha. extra son controles propios de
-// la pagina (en Chat: estado, preguntas, pausa y vaciar) integrados
-// en la misma fila, sin una segunda barra debajo.
-func roomHead(rm room, pagina, titulo, subtitulo string, extra ...string) string {
+// roomHead: cabecera compacta de una sala en una sola fila (40px):
+// volver, avatar chico, titulo + subtitulo en la misma linea y solo
+// lo esencial a la derecha (visible: estado/preguntas en Chat y el
+// boton de la otra pagina principal, Memoria o Chat). Todo lo
+// secundario va en el menu desplegable de tres puntos (menu: en
+// Chat sonido, pausa y vaciar), junto a la ayuda de agentes y la
+// pagina secundaria, para una vista limpia sin segunda barra.
+func roomHead(rm room, pagina, titulo, subtitulo, visible, menu string) string {
 	volver, volverLabel := "/modules/rooms", "Volver a Salas"
 	if pagina != "chat" {
 		volver, volverLabel = chatURL(rm.ID), "Volver al chat"
@@ -265,66 +270,111 @@ func roomHead(rm room, pagina, titulo, subtitulo string, extra ...string) string
 		b.WriteString(`<a class="badge ok room-head-pending" href="` + chatURL(rm.ID) +
 			`&pending=1" title="Preguntas para ti">` + strconv.Itoa(rm.PendingForUser) + ` para ti</a>`)
 	}
-	b.WriteString(`<span class="room-head-actions" id="room-head-actions">`)
-	for _, e := range extra {
-		b.WriteString(e)
-	}
-	if pagina != "chat" {
+	b.WriteString(`<span class="room-head-actions" id="room-head-actions">` + visible)
+	if pagina == "chat" {
+		b.WriteString(`<a class="btn ghost room-head-btn" href="` + memoryURL(rm.ID) + `" title="Memoria de la sala">` +
+			iconMemory + `Memoria</a>`)
+	} else {
 		b.WriteString(`<a class="btn ghost room-head-btn" href="` + chatURL(rm.ID) + `" title="Chat de la sala">` +
 			iconRooms + `Chat</a>`)
 	}
-	if pagina != "memoria" {
-		b.WriteString(`<a class="btn ghost room-head-btn" href="` + memoryURL(rm.ID) + `" title="Memoria de la sala">` +
-			iconMemory + `Memoria</a>`)
+	// Menu de tres puntos: ayuda, pagina secundaria y acciones
+	// secundarias de la pagina (menu), con etiqueta visible.
+	b.WriteString(`<span class="room-menu-wrap">` +
+		`<button class="icon-btn" type="button" data-room-menu-btn aria-haspopup="menu" aria-expanded="false" title="Mas opciones" aria-label="Mas opciones">` + iconMore + `</button>` +
+		`<span class="room-menu" role="menu" hidden>` + helpMenuItem())
+	if pagina == "ajustes" {
+		b.WriteString(menuItem(memoryURL(rm.ID), iconMemory, "Memoria"))
+	} else {
+		b.WriteString(menuItem(settingsURL(rm.ID), iconSettings, "Ajustes de la sala"))
 	}
-	if pagina != "ajustes" {
-		b.WriteString(`<a class="icon-btn" href="` + settingsURL(rm.ID) +
-			`" title="Ajustes de la sala" aria-label="Ajustes de la sala">` + iconSettings + `</a>`)
-	}
-	b.WriteString(`</span></div>`)
+	b.WriteString(menu + `</span></span></span></div>`)
 	return b.String()
 }
 
-// chatHeadTools: controles del chat dentro de la cabecera compacta:
-// punto de estado (activa/pausada), filtro de preguntas para ti con
-// contador, pausa/reanudar y vaciar chat (confirmacion Material).
-// rooms.js los opera por AJAX/SSE sin recargar la pagina.
-func (m *module) chatHeadTools(rm room, csrf string, pendingMine bool) string {
-	var b strings.Builder
+// menuItem: enlace del menu desplegable, icono + etiqueta.
+func menuItem(href, icon, label string) string {
+	return `<a class="room-menu-item" role="menuitem" href="` + href + `">` +
+		`<span class="room-menu-ico">` + icon + `</span>` + label + `</a>`
+}
+
+// helpButton: boton cerebro, solo icono con tooltip; abre el
+// modal con la guia Markdown para pegar a un agente. Queda en el
+// explorador; en la cabecera de sala va como item del menu.
+func helpButton() string {
+	return `<button class="icon-btn" type="button" data-open-modal="modal-room-help" title="Ayuda para agentes: guia Markdown para pegar" aria-label="Ayuda para agentes">` + iconBrain + `</button>`
+}
+
+// helpMenuItem: la misma ayuda, etiquetada dentro del menu.
+func helpMenuItem() string {
+	return `<button class="room-menu-item" type="button" role="menuitem" data-open-modal="modal-room-help" title="Ayuda para agentes: guia Markdown para pegar" aria-label="Ayuda para agentes">` +
+		`<span class="room-menu-ico">` + iconBrain + `</span>Ayuda para agentes</button>`
+}
+
+// helpModal: la guia de helpMarkdown (misma fuente que room_help)
+// en un modal a todo el ancho, con copiar en un clic (palomita
+// temporal, rooms.js). Va fuera de la cabecera sticky para que el
+// backdrop no quede atrapado por su backdrop-filter.
+func (m *module) helpModal(roomName string) string {
+	body := `<pre class="room-help-text" id="room-help-text" tabindex="0">` +
+		esc(helpMarkdown(roomName)) + `</pre>` +
+		`<div class="dialog-actions">` +
+		`<button class="btn text" type="button" data-close-modal>Cerrar</button>` +
+		`<button class="btn room-copy" type="button" data-room-copy-target="room-help-text" title="Copiar guia" aria-label="Copiar guia">` +
+		iconCopy + `Copiar guia</button></div>`
+	return m.core.Modal("modal-room-help", "Ayuda para agentes", false, body)
+}
+
+// chatHeadTools: controles del chat repartidos entre la cabecera
+// y su menu. Visible: punto de estado (activa/pausada) y filtro de
+// preguntas para ti con contador. Menu: sonido, pausa/reanudar y
+// vaciar chat (confirmacion Material), etiquetados. rooms.js los
+// opera por AJAX/SSE sin recargar la pagina.
+func (m *module) chatHeadTools(rm room, csrf string, pendingMine bool) (visible, menu string) {
+	var v, b strings.Builder
 	estadoSala, estadoClase := "Sala activa", "room-state-on"
 	if rm.Paused || rm.PausedAuto {
 		estadoSala, estadoClase = "Sala pausada", "room-state-paused"
 	}
-	b.WriteString(`<span class="room-state ` + estadoClase + `" id="room-state" title="` + estadoSala +
+	v.WriteString(`<span class="room-state ` + estadoClase + `" id="room-state" title="` + estadoSala +
 		`" role="status" aria-label="` + estadoSala + `"><span aria-hidden="true"></span></span>`)
 	if pendingMine {
-		b.WriteString(`<a class="icon-btn" href="` + chatURL(rm.ID) + `" title="Ver todo el chat" aria-label="Ver todo el chat">` + iconRooms + `</a>`)
+		v.WriteString(`<a class="icon-btn" href="` + chatURL(rm.ID) + `" title="Ver todo el chat" aria-label="Ver todo el chat">` + iconRooms + `</a>`)
 	} else {
 		hidden := ""
 		if rm.PendingForUser == 0 {
 			hidden = ` hidden`
 		}
-		b.WriteString(`<a class="icon-btn room-tools-pending" id="room-pending-link" href="` + chatURL(rm.ID) +
+		v.WriteString(`<a class="icon-btn room-tools-pending" id="room-pending-link" href="` + chatURL(rm.ID) +
 			`&pending=1" title="Preguntas para ti" aria-label="Preguntas para ti"` + hidden + `>` +
 			iconFilter + `<span class="room-tools-count" id="room-pending-count">` +
 			strconv.Itoa(rm.PendingForUser) + `</span></a>`)
 	}
+	b.WriteString(`<span class="room-menu-sep" aria-hidden="true"></span>`)
+	b.WriteString(`<button class="room-menu-item" type="button" role="menuitem" id="room-sound-btn" title="Sonido al llegar mensajes" aria-label="Sonido al llegar mensajes" aria-pressed="true">` +
+		`<span class="room-menu-ico">` + iconBell + `</span>Sonido` +
+		`<span class="room-menu-state" id="room-sound-state">Activado</span></button>`)
 	pausada := rm.Paused || rm.PausedAuto
-	valor, icono, titulo := "1", iconPause, "Pausar la sala: los agentes no podrán publicar"
+	valor, icono, titulo, etiqueta := "1", iconPause, "Pausar la sala: los agentes no podrán publicar", "Pausar sala"
 	if pausada {
-		valor, icono, titulo = "0", iconPlay, "Reanudar la sala: los agentes podrán publicar"
+		valor, icono, titulo, etiqueta = "0", iconPlay, "Reanudar la sala: los agentes podrán publicar", "Reanudar sala"
 	}
 	b.WriteString(`<form method="post" class="room-pause-form" id="room-pause-form" action="/modules/rooms/pause?room_id=` +
 		strconv.FormatInt(rm.ID, 10) + `&paused=` + valor + `">` +
 		`<input type="hidden" name="_csrf" value="` + csrf + `">` +
-		`<button class="icon-btn" type="submit" id="room-pause-btn" title="` + titulo +
-		`" aria-label="` + titulo + `">` + icono + `</button></form>`)
-	b.WriteString(m.core.ConfirmButton(
-		"/modules/rooms/chat/clear?room_id="+strconv.FormatInt(rm.ID, 10),
-		"Vaciar chat",
-		"Se borraran todos los mensajes de "+rm.Name+", incluidas las preguntas pendientes. La memoria no se toca. No se puede recuperar.",
-		"Vaciar chat", iconClear, "danger"))
-	return b.String()
+		`<button class="room-menu-item" type="submit" role="menuitem" id="room-pause-btn" title="` + titulo +
+		`" aria-label="` + titulo + `"><span class="room-menu-ico">` + icono +
+		`</span><span class="room-menu-label">` + etiqueta + `</span></button></form>`)
+	// Vaciar: mismo dialogo Material generico (data-confirm-*), con
+	// etiqueta visible dentro del menu en vez de solo icono.
+	b.WriteString(`<span class="room-menu-sep" aria-hidden="true"></span>` +
+		`<button class="room-menu-item danger" type="button" role="menuitem" title="Vaciar chat" aria-label="Vaciar chat"` +
+		` data-confirm-action="/modules/rooms/chat/clear?room_id=` + strconv.FormatInt(rm.ID, 10) + `"` +
+		` data-confirm-title="Vaciar chat"` +
+		` data-confirm-text="Se borraran todos los mensajes de ` + esc(rm.Name) + `, incluidas las preguntas pendientes. La memoria no se toca. No se puede recuperar."` +
+		` data-confirm-label="Vaciar chat" data-confirm-class="danger">` +
+		`<span class="room-menu-ico">` + iconClear + `</span>Vaciar chat</button>`)
+	return v.String(), b.String()
 }
 
 func pollTag(m *module, rm room) string {
@@ -352,8 +402,9 @@ func (m *module) renderExplorer(w http.ResponseWriter, r *http.Request, okMsg, e
 	rooms, _ := m.listRooms()
 	var b strings.Builder
 	b.WriteString(assetsTag())
-	b.WriteString(`<div class="page-head"><h1>Salas</h1>` +
-		`<button class="btn" type="button" data-open-modal="modal-room-create">` + iconPlus + `Nueva sala</button></div>`)
+	b.WriteString(`<div class="page-head"><h1>Salas</h1><span class="room-head-actions">` +
+		helpButton() +
+		`<button class="btn" type="button" data-open-modal="modal-room-create">` + iconPlus + `Nueva sala</button></span></div>`)
 	b.WriteString(alerts(okMsg, errMsg))
 	if len(rooms) == 0 {
 		b.WriteString(`<div class="card muted">Sin salas todavía.</div>`)
@@ -403,6 +454,7 @@ func (m *module) renderExplorer(w http.ResponseWriter, r *http.Request, okMsg, e
 			`<label>Ruta del proyecto</label><input name="project_path" value="`+esc(projectPath)+`" maxlength="500" placeholder="/workdir/thowishell" autocomplete="off">`+
 			`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>`+
 			`<button class="btn" type="submit">`+iconPlus+`Crear sala</button></div></form>`))
+	b.WriteString(m.helpModal(""))
 	m.core.RenderPage(w, r, "Salas", b.String())
 }
 
@@ -466,7 +518,8 @@ func (m *module) pageChat(w http.ResponseWriter, r *http.Request) {
 
 	var b strings.Builder
 	b.WriteString(assetsTag())
-	b.WriteString(roomHead(rm, "chat", rm.Name, sub, m.chatHeadTools(rm, csrf, pendingMine)))
+	visible, menu := m.chatHeadTools(rm, csrf, pendingMine)
+	b.WriteString(roomHead(rm, "chat", rm.Name, sub, visible, menu))
 	b.WriteString(alerts(r.URL.Query().Get("ok"), r.URL.Query().Get("err")))
 	if rm.PausedAuto && !rm.Paused {
 		b.WriteString(`<div class="err">Pausa automática · ` + strconv.Itoa(m.autoPause) +
@@ -495,7 +548,7 @@ func (m *module) pageChat(w http.ResponseWriter, r *http.Request) {
 		// Agrupado: mismo autor seguido = sin avatar ni nombre.
 		agrupado := prev != nil && prev.FromUser == msg.FromUser &&
 			strings.EqualFold(prev.Author, msg.Author) && prev.ClientID == msg.ClientID
-		m.renderBubble(&b, rm, msg, agrupado, byID, memByKey)
+		m.renderBubble(&b, rm, msg, agrupado, byID, memByKey, parts)
 		prev = &msgs[i]
 	}
 	b.WriteString(`</div>`)
@@ -526,6 +579,7 @@ func (m *module) pageChat(w http.ResponseWriter, r *http.Request) {
 			}
 			seenPart[pt.ClientID] = true
 			pp := panelParticipant{Name: pt.Name, ClientID: pt.ClientID,
+				Fingerprint: fingerprint(pt.ClientID), LastReadSeq: pt.LastReadSeq,
 				Color: colorClase(pt.Name, pt.ClientID)}
 			pp.ConnName, pp.ConnNote = m.connLabel(pt.ClientID)
 			for _, c := range strings.TrimSpace(pt.Name) {
@@ -579,13 +633,68 @@ func (m *module) pageChat(w http.ResponseWriter, r *http.Request) {
 		b.WriteString(m.core.Modal("modal-room-attach", "Adjuntar nota de memoria", false, pick.String()))
 	}
 	b.WriteString(`</div>`)
+	b.WriteString(m.helpModal(rm.Name))
 	b.WriteString(pollTagPending(m, rm, pendingMine))
 	m.core.RenderPage(w, r, "Salas", b.String())
 }
 
+// seenInfo: visto de un mensaje propio segun el cursor de
+// lectura de cada participante (room_sync lo avanza al entregar).
+// Dirigido a un agente: azul cuando ese agente lo vio. Para
+// todos: azul cuando al menos uno lo vio; el tooltip dice quien
+// lo vio y quien falta, con su huella.
+func seenInfo(msg message, parts []participant) (bool, string) {
+	etiqueta := func(p participant) string {
+		if fp := fingerprint(p.ClientID); fp != "" {
+			return p.Name + " · " + fp
+		}
+		return p.Name
+	}
+	if msg.ToClientID != "" && msg.ToClientID != "user" {
+		for _, p := range parts {
+			if p.ClientID == msg.ToClientID {
+				if p.LastReadSeq >= msg.Seq {
+					return true, "Visto por " + etiqueta(p)
+				}
+				return false, "Enviado · aún no lo ve " + etiqueta(p)
+			}
+		}
+		return false, "Enviado · el destinatario aún no entra a la sala"
+	}
+	var vistos, faltan []string
+	for _, p := range parts {
+		if p.LastReadSeq >= msg.Seq {
+			vistos = append(vistos, etiqueta(p))
+		} else {
+			faltan = append(faltan, etiqueta(p))
+		}
+	}
+	switch {
+	case len(parts) == 0:
+		return false, "Enviado · sin agentes en la sala todavía"
+	case len(vistos) == 0:
+		return false, "Enviado · aún no lo ve nadie (" + strings.Join(faltan, ", ") + ")"
+	case len(faltan) == 0:
+		return true, "Visto por todos: " + strings.Join(vistos, ", ")
+	default:
+		return true, "Visto por " + strings.Join(vistos, ", ") +
+			" · falta " + strings.Join(faltan, ", ")
+	}
+}
+
+func ticksHTML(msg message, parts []participant) string {
+	seen, title := seenInfo(msg, parts)
+	clase := "room-ticks"
+	if seen {
+		clase += " room-ticks-seen"
+	}
+	return `<span class="` + clase + `" title="` + esc(title) +
+		`" aria-label="` + esc(title) + `">` + iconTicks + `</span>`
+}
+
 // renderBubble: una burbuja. Propias (usuario) a la derecha en
 // contenedor primario; ajenas a la izquierda con avatar y nombre.
-func (m *module) renderBubble(b *strings.Builder, rm room, msg message, agrupado bool, byID map[int64]message, memByKey map[string]memoryEntry) {
+func (m *module) renderBubble(b *strings.Builder, rm room, msg message, agrupado bool, byID map[int64]message, memByKey map[string]memoryEntry, parts []participant) {
 	lado := "room-msg-other"
 	if msg.FromUser {
 		lado = "room-msg-own"
@@ -597,6 +706,7 @@ func (m *module) renderBubble(b *strings.Builder, rm room, msg message, agrupado
 		`" data-msg-id="` + strconv.FormatInt(msg.ID, 10) +
 		`" data-seq="` + strconv.FormatInt(msg.Seq, 10) +
 		`" data-author="` + esc(msg.Author) + `" data-client="` + esc(msg.ClientID) +
+		`" data-to-client="` + esc(msg.ToClientID) +
 		`" data-from-user="` + strconv.FormatBool(msg.FromUser) +
 		`" data-day="` + esc(fmtDay(msg.CreatedAt)) + `">`)
 	if !msg.FromUser {
@@ -654,7 +764,11 @@ func (m *module) renderBubble(b *strings.Builder, rm room, msg message, agrupado
 	} else if msg.Question {
 		b.WriteString(`<span class="badge">Pregunta resuelta</span>`)
 	}
-	b.WriteString(`<span title="` + fmtTime(msg.CreatedAt) + `">` + fmtClock(msg.CreatedAt) + `</span></div>`)
+	b.WriteString(`<span title="` + fmtTime(msg.CreatedAt) + `">` + fmtClock(msg.CreatedAt) + `</span>`)
+	if msg.FromUser {
+		b.WriteString(ticksHTML(msg, parts))
+	}
+	b.WriteString(`</div>`)
 	b.WriteString(`</div>`)
 	// Acciones al pasar el mouse / con foco (siempre en tactil).
 	autor := msg.Author
@@ -712,6 +826,9 @@ type panelMessage struct {
 }
 
 func (m *module) enrichMessage(rm room, msg message) panelMessage {
+	if msg.Fingerprint == "" {
+		msg.Fingerprint = fingerprint(msg.ClientID)
+	}
 	pm := panelMessage{message: msg, Color: colorClase(msg.Author, msg.ClientID),
 		Clock: fmtClock(msg.CreatedAt), Day: fmtDay(msg.CreatedAt)}
 	for _, c := range strings.TrimSpace(msg.Author) {
@@ -746,12 +863,14 @@ func (m *module) enrichMessage(rm room, msg message) panelMessage {
 }
 
 type panelParticipant struct {
-	Name     string `json:"name"`
-	ClientID string `json:"client_id"`
-	ConnName string `json:"conn_name,omitempty"`
-	ConnNote string `json:"conn_note,omitempty"`
-	Color    string `json:"color,omitempty"`
-	Initial  string `json:"initial,omitempty"`
+	Name        string `json:"name"`
+	ClientID    string `json:"client_id"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	LastReadSeq int64  `json:"last_read_seq,omitempty"`
+	ConnName    string `json:"conn_name,omitempty"`
+	ConnNote    string `json:"conn_note,omitempty"`
+	Color       string `json:"color,omitempty"`
+	Initial     string `json:"initial,omitempty"`
 }
 
 // panelDelta es el paquete en tiempo real: solo lo que cambio tras
@@ -788,6 +907,7 @@ func (m *module) delta(rm room, after int64) (panelDelta, error) {
 	d.Participants = make([]panelParticipant, 0, len(parts))
 	for _, pt := range parts {
 		pp := panelParticipant{Name: pt.Name, ClientID: pt.ClientID,
+			Fingerprint: fingerprint(pt.ClientID), LastReadSeq: pt.LastReadSeq,
 			Color: colorClase(pt.Name, pt.ClientID)}
 		pp.ConnName, pp.ConnNote = m.connLabel(pt.ClientID)
 		for _, c := range strings.TrimSpace(pt.Name) {
@@ -1192,7 +1312,7 @@ func (m *module) renderMemoryPage(w http.ResponseWriter, r *http.Request, id int
 
 	var b strings.Builder
 	b.WriteString(assetsTag())
-	b.WriteString(roomHead(rm, "memoria", "Memoria", rm.Name))
+	b.WriteString(roomHead(rm, "memoria", "Memoria", rm.Name, "", ""))
 	b.WriteString(alerts(st.okMsg, st.errMsg))
 	b.WriteString(`<div class="room-toolbar">` +
 		`<button class="btn" type="button" data-open-modal="modal-memory-create">` + iconPlus + `Nueva clave</button>`)
@@ -1274,6 +1394,7 @@ func (m *module) renderMemoryPage(w http.ResponseWriter, r *http.Request, id int
 		`<div class="dialog-actions"><button class="btn text" type="button" data-close-modal>Cancelar</button>` +
 		`<button class="btn" type="submit">` + iconPlus + `Crear clave</button></div></form>`
 	b.WriteString(m.core.Modal("modal-memory-create", "Nueva clave", openCreate, body))
+	b.WriteString(m.helpModal(rm.Name))
 	b.WriteString(pollTag(m, rm))
 	m.core.RenderPage(w, r, "Salas", b.String())
 }
@@ -1414,7 +1535,7 @@ func (m *module) pageSettings(w http.ResponseWriter, r *http.Request) {
 	csrf := m.core.CSRFToken(r)
 	var b strings.Builder
 	b.WriteString(assetsTag())
-	b.WriteString(roomHead(rm, "ajustes", "Ajustes", rm.Name))
+	b.WriteString(roomHead(rm, "ajustes", "Ajustes", rm.Name, "", ""))
 	b.WriteString(alerts(r.URL.Query().Get("ok"), r.URL.Query().Get("err")))
 
 	b.WriteString(`<div class="card"><h2>` + iconRooms + `Sala</h2>` +
@@ -1435,6 +1556,25 @@ func (m *module) pageSettings(w http.ResponseWriter, r *http.Request) {
 			"Se borraran todos los mensajes de "+rm.Name+", incluidas las preguntas pendientes. La memoria no se toca. No se puede recuperar.",
 			"Vaciar chat", iconClear, "danger") +
 		`</div></div>`)
+
+	// Participantes: nombre declarado + huella publica (no
+	// suplantable) + visto hasta donde leyo cada uno.
+	parts, _ := m.participants(rm.ID)
+	b.WriteString(`<div class="card"><h2>` + iconRooms + `Participantes</h2>`)
+	if len(parts) == 0 {
+		b.WriteString(`<p class="muted">Ningún agente ha entrado todavía.</p>`)
+	}
+	for _, p := range parts {
+		b.WriteString(`<p class="room-participant">` + m.authorLabel(p.Name, p.ClientID, false) +
+			` <span class="muted">· última vez ` + fmtTime(p.LastSeenAt))
+		if p.LastReadSeq > 0 {
+			b.WriteString(` · visto hasta el mensaje #` + strconv.FormatInt(p.LastReadSeq, 10))
+		} else {
+			b.WriteString(` · aún no ha visto mensajes`)
+		}
+		b.WriteString(`</span></p>`)
+	}
+	b.WriteString(`<p class="muted">La huella de 8 caracteres sale del ID de conexión de cada agente: el nombre se puede copiar o cambiar, la huella no. Las palomitas del chat se ponen azules cuando el agente recibe el mensaje por room_sync, aunque aún no responda.</p></div>`)
 
 	b.WriteString(`<div class="card"><h2>` + iconMemory + `Memoria</h2><div class="room-settings-actions">` +
 		`<a class="icon-btn" href="/modules/rooms/export?id=` + strconv.FormatInt(rm.ID, 10) +
@@ -1459,6 +1599,7 @@ func (m *module) pageSettings(w http.ResponseWriter, r *http.Request) {
 		"Se borrara la sala "+rm.Name+" con todo su chat, memoria y participantes. No se puede recuperar.",
 		"Borrar sala", iconTrash, "danger"))
 	b.WriteString(`</div></div>`)
+	b.WriteString(m.helpModal(rm.Name))
 	b.WriteString(pollTag(m, rm))
 	m.core.RenderPage(w, r, "Salas", b.String())
 }

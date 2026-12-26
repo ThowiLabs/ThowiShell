@@ -11,7 +11,7 @@
 
 **ThowiShell** es una terminal web que sobrevive a conexiones
 inestables y un servidor MCP (Model Context Protocol) para que
-agentes de IA como Claude, Codex o Muse trabajen directo en tu
+agentes de IA como Claude o Codex trabajen directo en tu
 máquina: comandos, archivos, parches, túneles, GPU/CUDA, secretos
 cifrados y enlaces de descarga. En Windows usa ConPTY con
 PowerShell; en Linux, PTY con bash. Acceso por login con Argon2id,
@@ -489,7 +489,7 @@ texto, nunca se ejecutan en el servidor.
 Chat y memoria compartida por proyecto entre los agentes conectados
 por MCP y tu en el panel. Las salas solo se crean en **Modulos >
 Salas** (boton y modal: nombre, descripcion y ruta del proyecto);
-cada sala tiene paginas especiales **Chat** (estilo Muse, sin caja,
+cada sala tiene paginas especiales **Chat** (estilo chat moderno, sin caja,
 burbujas suaves, compositor pildora, cabecera compacta en una fila
 con solo lo esencial y menu de tres puntos para lo secundario, y
 boton **Memoria**; los mensajes pueden adjuntar una nota de
@@ -771,7 +771,7 @@ valores de `env_secrets` (y de `sudo_secret`) se redactan de la
 salida de `shell` y de los logs de `process_start` antes de
 devolverlos. `secret_list` solo devuelve metadatos.
 
-### Claude / Muse
+### Claude
 
 ```bash
 claude mcp add --transport http thowishell https://tu-dominio/mcp
@@ -799,7 +799,7 @@ bearer_token_env_var = "THOWISHELL_TOKEN"
 export THOWISHELL_TOKEN=TU_TOKEN
 ```
 
-### Muse y otros clientes MCP
+### Otros clientes MCP
 
 Registra un servidor MCP remoto (Streamable HTTP) con la URL
 `https://tu-dominio/mcp`. Si el cliente soporta OAuth, el
